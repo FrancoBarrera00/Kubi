@@ -18,7 +18,14 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 
-# Archivos personales generados dentro del workspace de cada bot
+# Ignorar bots personales nuevos (solo mantener los 3 bots de ejemplo iniciales)
+bots/*
+!bots/asistente-personal/
+!bots/investigador-grokar/
+!bots/creador-contenido/
+
+# Ignorar memorias personales y archivos generados dentro del workspace de cada bot
+**/memoria.md
 bots/*/workspace/*
 !bots/*/workspace/.gitkeep
 
