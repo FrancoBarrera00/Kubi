@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { BotInfo, PipelineEvent } from '../types';
 import { BotCharacter3D } from './BotCharacter3D';
 import { setupStudioLighting, type StudioRig } from './studioLighting';
+import { isDarkColor } from '../utils/colorContrast';
 
 const BEAM_SPARKS = 16;
 
@@ -242,6 +243,8 @@ export class GrokDotsStage {
       }
     }
 
+    const hasDarkBot = botList.some((b) => isDarkColor(b.status.color));
+    this.studioRig.setDarkSilhouetteBoost(hasDarkBot);
     this.layoutBots();
   }
 
@@ -518,11 +521,11 @@ export class GrokDotsStage {
       const labelX = (proj.x * 0.5 + 0.5) * width;
       const labelY = (-proj.y * 0.5 + 0.5) * height;
 
-      // Globo de diálogo inteligente con aire sobre accesorios superiores y sin pisar etiquetas
+      // Globo de diálogo por encima de la cabeza/accesorios (nunca empujado sobre la cara)
       proj.copy(char.root.position);
-      proj.y += char.gridRow === 0 ? 1.32 : 1.34;
-      if (char.gridCol === 0) proj.x -= 0.18;
-      else if (char.gridCol === 2) proj.x += 0.18;
+      proj.y += 1.58;
+      if (char.gridCol === 0) proj.x -= 0.12;
+      else if (char.gridCol === 2) proj.x += 0.12;
       proj.project(this.camera);
       const rawBubbleX = (proj.x * 0.5 + 0.5) * width;
       const rawBubbleY = (-proj.y * 0.5 + 0.5) * height;
@@ -534,26 +537,9 @@ export class GrokDotsStage {
         labelX,
         labelY,
         bubbleX: THREE.MathUtils.clamp(rawBubbleX, 130, Math.max(130, width - 130)),
-        bubbleY: Math.max(136, rawBubbleY),
+        bubbleY: Math.max(118, rawBubbleY),
         visible: proj.z < 1,
       });
-    }
-
-    // Evitar matemáticamente que una burbuja de la fila inferior pise la etiqueta del bot arriba suyo
-    for (const anchor of rawAnchors) {
-      if (anchor.row > 0) {
-        const upperBot = rawAnchors.find(
-          (other) => other.row === anchor.row - 1 && other.col === anchor.col
-        );
-        if (upperBot) {
-          const upperLabelBottom = upperBot.labelY + 68;
-          // Como la burbuja usa translateY(-100%), su borde superior está aprox en bubbleY - 56
-          const minSafeBubbleY = upperLabelBottom + 62;
-          if (anchor.bubbleY < minSafeBubbleY) {
-            anchor.bubbleY = minSafeBubbleY;
-          }
-        }
-      }
     }
 
     this.updateTransfers(dt, elapsed);

@@ -5,6 +5,9 @@ export interface StudioRig {
   envTexture: THREE.Texture;
   floorMesh: THREE.Mesh;
   floorTexture: THREE.CanvasTexture;
+  rimLight: THREE.DirectionalLight;
+  backAccentLight: THREE.DirectionalLight;
+  setDarkSilhouetteBoost: (enabled: boolean) => void;
   dispose: () => void;
 }
 
@@ -102,6 +105,14 @@ export function setupStudioLighting(
     envTexture,
     floorMesh,
     floorTexture,
+    rimLight,
+    backAccentLight,
+    setDarkSilhouetteBoost: (enabled: boolean) => {
+      rimLight.intensity = enabled ? 2.35 : 1.55;
+      rimLight.color.set(enabled ? '#BAE6FD' : '#38BDF8');
+      backAccentLight.intensity = enabled ? 1.2 : 0.72;
+      scene.environmentIntensity = enabled ? 0.78 : 0.62;
+    },
     dispose: () => {
       scene.environment = null;
       envRenderTarget.dispose();

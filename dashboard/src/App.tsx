@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { ApiKeyModal } from './components/ApiKeyModal';
 import { CreateBotModal } from './components/CreateBotModal';
 import { CreateTeamModal } from './components/CreateTeamModal';
-import { ChatPanel, contrastTextForHex, hexToRgb } from './components/ChatPanel';
+import { ChatPanel } from './components/ChatPanel';
+import { getReadableAccentColor } from './utils/colorContrast';
 import {
   LeftNavRail,
   type ChatMode,
@@ -264,17 +265,18 @@ export function App() {
   }, [chatMode, activeTeam, displayedBots, selectedBot]);
 
   const ambientThemeStyle = useMemo<CSSProperties>(() => {
-    const { r, g, b } = hexToRgb(activeThemeHex);
-    const contrast = contrastTextForHex(activeThemeHex);
+    const readable = getReadableAccentColor(activeThemeHex);
+    const { r, g, b } = readable.rgb;
     return {
-      '--bot-accent': activeThemeHex,
+      '--bot-accent': readable.accent,
       '--bot-accent-rgb': `${r}, ${g}, ${b}`,
-      '--bot-accent-ambient': `rgba(${r}, ${g}, ${b}, 0.085)`,
-      '--bot-accent-soft': `rgba(${r}, ${g}, ${b}, 0.12)`,
-      '--bot-accent-mid': `rgba(${r}, ${g}, ${b}, 0.22)`,
-      '--bot-accent-border': `rgba(${r}, ${g}, ${b}, 0.34)`,
-      '--bot-accent-glow': `rgba(${r}, ${g}, ${b}, 0.24)`,
-      '--bot-user-text': contrast,
+      '--bot-accent-ambient': readable.ambient,
+      '--bot-accent-soft': readable.soft,
+      '--bot-accent-mid': readable.mid,
+      '--bot-accent-border': readable.border,
+      '--bot-accent-glow': readable.glow,
+      '--bot-surface-border': readable.surfaceBorder,
+      '--bot-user-text': readable.textColor,
     } as CSSProperties;
   }, [activeThemeHex]);
 

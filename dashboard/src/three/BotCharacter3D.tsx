@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import type { BotInfo, BotState } from '../types';
 import {
+  applyVinylColor,
   createPaletteForRecipe,
   disposeMaterialPalette,
   type BotMaterialPalette,
 } from './botMaterials';
+import { getReadableAccentColor, isDarkColor } from '../utils/colorContrast';
 import {
   buildCelebrationParticles,
   buildFloatingProp,
@@ -147,7 +149,7 @@ export class BotCharacter3D {
 
     // Si es un bot dinámico nuevo y cambió su color en status.json, refrescar vinilo primario
     if (!this.recipe.isPreset && /^#[0-9A-Fa-f]{6}$/.test(nextInfo.status.color)) {
-      this.palette.primaryVinyl.color.set(nextInfo.status.color);
+      applyVinylColor(this.palette.primaryVinyl, nextInfo.status.color);
     }
   }
 
@@ -446,9 +448,15 @@ export class BotCharacter3D {
     }
 
     // Halo del pedestal y sombra de contacto reactiva a la altura
+    const idleBaseHex = !this.recipe.isPreset && /^#[0-9A-Fa-f]{6}$/.test(this.info.status.color)
+      ? this.info.status.color
+      : this.recipe.primaryColor;
+    const readableIdleHalo = isDarkColor(idleBaseHex)
+      ? getReadableAccentColor(idleBaseHex).activeBar
+      : idleBaseHex;
     const haloHex =
       this.info.status.state === 'idle'
-        ? this.recipe.primaryColor
+        ? readableIdleHalo
         : STATE_HALO_COLORS[this.info.status.state];
     this.palette.pedestalHalo.color.set(haloHex);
 

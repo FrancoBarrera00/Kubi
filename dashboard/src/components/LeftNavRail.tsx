@@ -6,6 +6,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { STATE_META, type BotInfo, type TeamConfig } from '../types';
+import { getReadableAccentColor } from '../utils/colorContrast';
 import { formatModelDisplayName } from '../utils/geminiStorage';
 import { BotAvatar, TeamBotAvatar } from './BotAvatar';
 
@@ -96,6 +97,8 @@ export function LeftNavRail({
             bot.status.state === 'thinking' ||
             bot.status.state === 'waiting_approval';
 
+          const readable = getReadableAccentColor(bot.status.color);
+
           return (
             <button
               key={bot.slug}
@@ -103,7 +106,7 @@ export function LeftNavRail({
               className={`fb-bot-row ${isActive ? 'active' : ''}`}
               style={
                 {
-                  '--row-accent': bot.status.color,
+                  '--row-accent': readable.activeBar,
                 } as React.CSSProperties
               }
               onClick={() => onSelectBot(bot.slug)}
@@ -112,7 +115,7 @@ export function LeftNavRail({
               {isActive && (
                 <span
                   className="fb-active-bar"
-                  style={{ background: bot.status.color }}
+                  style={{ background: readable.activeBar }}
                 />
               )}
 
@@ -156,7 +159,9 @@ export function LeftNavRail({
             .filter((b): b is BotInfo => Boolean(b));
           const isActive =
             viewMode === 'chat' && chatMode === 'team' && selectedTeamId === team.id;
-          const accentColor = members[0]?.status.color ?? '#10B981';
+          const accentColor = getReadableAccentColor(
+            members[0]?.status.color ?? '#10B981'
+          ).activeBar;
 
           return (
             <button

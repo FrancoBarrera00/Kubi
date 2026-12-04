@@ -24,6 +24,11 @@ import {
   type TeamConfig,
 } from '../types';
 import { buildGeminiHeaders, formatModelDisplayName } from '../utils/geminiStorage';
+import {
+  contrastTextForHex,
+  getReadableAccentColor,
+  hexToRgb,
+} from '../utils/colorContrast';
 import { BotAvatar } from './BotAvatar';
 import { HeaderBotStage3D } from './HeaderBotStage3D';
 import { MarkdownText } from './MarkdownText';
@@ -46,30 +51,7 @@ interface ChatPanelProps {
   onOpenFolder: (relativePath: string) => void;
 }
 
-export function hexToRgb(hex: string): { r: number; g: number; b: number } {
-  const clean = hex.replace('#', '');
-  if (!/^[0-9A-Fa-f]{6}$/.test(clean)) {
-    return { r: 56, g: 189, b: 248 };
-  }
-  return {
-    r: parseInt(clean.slice(0, 2), 16),
-    g: parseInt(clean.slice(2, 4), 16),
-    b: parseInt(clean.slice(4, 6), 16),
-  };
-}
-
-/**
- * Calcula texto de alto contraste (#071019 o #FFFFFF) según luminancia relativa del color del bot.
- */
-export function contrastTextForHex(hex: string): string {
-  const { r, g, b } = hexToRgb(hex);
-  const toLinear = (v: number) => {
-    const s = v / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  };
-  const lum = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
-  return lum > 0.38 ? '#071019' : '#FFFFFF';
-}
+export { hexToRgb, contrastTextForHex };
 
 function compactRolePill(role: string): string {
   const clean = role
@@ -79,7 +61,8 @@ function compactRolePill(role: string): string {
     .split(/[.;]/)[0]
     ?.trim();
   if (!clean) return 'Especialista';
-  return clean.length > 40 ? `${clean.slice(0, 38)}…` : clean;
+  const capitalized = clean.charAt(0).toUpperCase() + clean.slice(1);
+  return capitalized.length > 40 ? `${capitalized.slice(0, 38)}…` : capitalized;
 }
 
 function formatMsgTime(iso: string): string {
@@ -250,20 +233,25 @@ export function ChatPanel({
       ? teamMembers[0]?.status.color ?? '#10B981'
       : bot?.status.color ?? '#38BDF8';
 
+  const readableAccent = useMemo(
+    () => getReadableAccentColor(themeAccent),
+    [themeAccent]
+  );
+
   const themeStyle = useMemo<CSSProperties>(() => {
-    const { r, g, b } = hexToRgb(themeAccent);
-    const contrast = contrastTextForHex(themeAccent);
+    const { r, g, b } = readableAccent.rgb;
     return {
-      '--bot-accent': themeAccent,
+      '--bot-accent': readableAccent.accent,
       '--bot-accent-rgb': `${r}, ${g}, ${b}`,
-      '--bot-accent-ambient': `rgba(${r}, ${g}, ${b}, 0.085)`,
-      '--bot-accent-soft': `rgba(${r}, ${g}, ${b}, 0.12)`,
-      '--bot-accent-mid': `rgba(${r}, ${g}, ${b}, 0.22)`,
-      '--bot-accent-border': `rgba(${r}, ${g}, ${b}, 0.36)`,
-      '--bot-accent-glow': `rgba(${r}, ${g}, ${b}, 0.26)`,
-      '--bot-user-text': contrast,
+      '--bot-accent-ambient': readableAccent.ambient,
+      '--bot-accent-soft': readableAccent.soft,
+      '--bot-accent-mid': readableAccent.mid,
+      '--bot-accent-border': readableAccent.border,
+      '--bot-accent-glow': readableAccent.glow,
+      '--bot-surface-border': readableAccent.surfaceBorder,
+      '--bot-user-text': readableAccent.textColor,
     } as CSSProperties;
-  }, [themeAccent]);
+  }, [readableAccent]);
 
   useEffect(() => {
     setConfirmClearOpen(false);
@@ -464,7 +452,7 @@ export function ChatPanel({
         ? '#38BDF8'
         : '#10B981'
       : isBusyNow
-        ? themeAccent
+        ? readableAccent.activeBar
         : directStateMeta.dot;
 
   const rolePillText =

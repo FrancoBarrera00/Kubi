@@ -3,17 +3,21 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { BotInfo } from '../types';
 import { BotCharacter3D } from '../three/BotCharacter3D';
+import { isDarkColor } from '../utils/colorContrast';
 
 interface HeaderBotStage3DProps {
   bots: BotInfo[];
   isTeam?: boolean;
   isBusy?: boolean;
+  size?: number;
 }
 
 interface StageRuntime {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
+  rimLight: THREE.DirectionalLight;
+  backRimLight: THREE.DirectionalLight;
   envTarget: THREE.WebGLRenderTarget;
   sharedHitGeo: THREE.SphereGeometry;
   characters: Map<string, BotCharacter3D>;
@@ -44,12 +48,13 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
   bots,
   isTeam = false,
   isBusy = false,
+  size = 84,
 }: HeaderBotStage3DProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const runtimeRef = useRef<StageRuntime | null>(null);
 
-  const width = isTeam ? 152 : 84;
-  const height = 84;
+  const width = isTeam ? Math.round(size * 1.81) : size;
+  const height = size;
 
   // Inicializar un único WebGLRenderer transparente persistente mientras el header esté montado
   useEffect(() => {
@@ -100,6 +105,10 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
     rimLight.position.set(3.6, 3.4, -4.4);
     scene.add(rimLight);
 
+    const backRimLight = new THREE.DirectionalLight('#E0F2FE', 0.6);
+    backRimLight.position.set(-3.4, 2.8, -4.6);
+    scene.add(backRimLight);
+
     const fillLight = new THREE.DirectionalLight('#C4B5FD', 0.85);
     fillLight.position.set(2.4, -2.0, 3.6);
     scene.add(fillLight);
@@ -114,6 +123,8 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
       renderer,
       scene,
       camera,
+      rimLight,
+      backRimLight,
       envTarget,
       sharedHitGeo,
       characters: new Map(),
@@ -205,6 +216,12 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
     runtime.camera.updateProjectionMatrix();
 
     const visibleBots = isTeam ? bots.slice(0, 2) : bots.slice(0, 1);
+    const hasDarkBot = visibleBots.some((b) => isDarkColor(b.status.color));
+    runtime.rimLight.intensity = hasDarkBot ? 2.85 : 1.6;
+    runtime.rimLight.color.set(hasDarkBot ? '#E0F2FE' : '#7DD3FC');
+    runtime.backRimLight.intensity = hasDarkBot ? 1.85 : 0.6;
+    runtime.scene.environmentIntensity = hasDarkBot ? 0.96 : 0.72;
+
     const activeKeys = new Set<string>();
 
     visibleBots.forEach((rawBot, idx) => {

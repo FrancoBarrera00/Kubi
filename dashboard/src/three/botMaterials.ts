@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isDarkColor } from '../utils/colorContrast';
 
 export interface BotMaterialPalette {
   primaryVinyl: THREE.MeshPhysicalMaterial;
@@ -15,26 +16,62 @@ export interface BotMaterialPalette {
 }
 
 /**
+ * Applies vinyl color with automatic rim-catching sheen/clearcoat boost for very dark/black bots
+ * so their silhouette always separates cleanly from #0B0D12.
+ */
+export function applyVinylColor(
+  material: THREE.MeshPhysicalMaterial,
+  colorHex: string,
+  options: { roughness?: number; clearcoat?: number; sheenBoost?: number } = {}
+): void {
+  const baseColor = new THREE.Color(colorHex);
+  const dark = isDarkColor(colorHex);
+
+  if (dark) {
+    // Preserve deep obsidian/black look while lifting pure #000 slightly so PBR rim light catches edges
+    const displayColor = baseColor.clone().lerp(new THREE.Color('#1B2333'), 0.26);
+    material.color.copy(displayColor);
+    material.roughness = Math.min(options.roughness ?? 0.56, 0.56);
+    material.sheen = 0.95;
+    material.sheenRoughness = 0.36;
+    material.sheenColor.set('#CBD5E1');
+    material.clearcoat = Math.max(options.clearcoat ?? 0.26, 0.26);
+    material.clearcoatRoughness = 0.32;
+    material.envMapIntensity = 0.95;
+  } else {
+    const sheenColor = baseColor.clone().lerp(new THREE.Color('#FFFFFF'), options.sheenBoost ?? 0.58);
+    material.color.copy(baseColor);
+    material.roughness = options.roughness ?? 0.65;
+    material.sheen = 0.6;
+    material.sheenRoughness = 0.5;
+    material.sheenColor.copy(sheenColor);
+    material.clearcoat = options.clearcoat ?? 0.08;
+    material.clearcoatRoughness = 0.42;
+    material.envMapIntensity = 0.55;
+  }
+  material.needsUpdate = true;
+}
+
+/**
  * Soft-touch vinyl / matte clay material used on Designer Toy bodies.
  */
 export function createVinylMaterial(
   colorHex: string,
   options: { roughness?: number; clearcoat?: number; sheenBoost?: number } = {}
 ): THREE.MeshPhysicalMaterial {
-  const baseColor = new THREE.Color(colorHex);
-  const sheenColor = baseColor.clone().lerp(new THREE.Color('#FFFFFF'), options.sheenBoost ?? 0.58);
-
-  return new THREE.MeshPhysicalMaterial({
-    color: baseColor,
+  const material = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(colorHex),
     roughness: options.roughness ?? 0.65,
     metalness: 0.02,
     sheen: 0.6,
     sheenRoughness: 0.5,
-    sheenColor,
+    sheenColor: new THREE.Color('#FFFFFF'),
     clearcoat: options.clearcoat ?? 0.08,
     clearcoatRoughness: 0.42,
     envMapIntensity: 0.55,
   });
+  applyVinylColor(material, colorHex, options);
+  return material;
 }
 
 /**

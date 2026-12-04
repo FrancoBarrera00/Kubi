@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles, X, Loader2 } from 'lucide-react';
 import type {
   BotInfo,
@@ -6,7 +6,8 @@ import type {
   ToyFaceStyle,
   ToyHeadAccessory,
 } from '../types';
-import { BotAvatar } from './BotAvatar';
+import { getReadableAccentColor } from '../utils/colorContrast';
+import { HeaderBotStage3D } from './HeaderBotStage3D';
 
 interface CreateBotModalProps {
   onCreated: (bot: BotInfo) => void;
@@ -132,25 +133,49 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
     }
   };
 
+  const previewBots = useMemo<BotInfo[]>(() => {
+    const slug =
+      name
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'nuevo-bot';
+    return [
+      {
+        slug,
+        name: name.trim() || 'Nuevo Bot',
+        role: role.trim() || 'Especialista',
+        skills: [],
+        memoria: '',
+        avatarUrl: null,
+        workspaceFiles: [],
+        status: {
+          state: 'idle',
+          currentTask: '',
+          progress: 0,
+          color,
+          shape: 'circle',
+          accessory: 'none',
+          bodyType: bodyType || undefined,
+          faceStyle: faceStyle || undefined,
+          headAccessory: headAccessory || undefined,
+          updatedAt: null,
+        },
+      },
+    ];
+  }, [name, role, color, bodyType, faceStyle, headAccessory]);
+
+  const submitAccent = useMemo(() => getReadableAccentColor(color), [color]);
+
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div className="modal-panel modal-panel-md" onClick={(e) => e.stopPropagation()}>
-        <header className="modal-header">
+        <header className="modal-header create-bot-modal-header">
           <div className="modal-title-group">
-            <BotAvatar
-              slug={name.trim() || 'nuevo-bot'}
-              name={name.trim() || 'Nuevo Bot'}
-              color={color}
-              bodyType={bodyType || undefined}
-              faceStyle={faceStyle || undefined}
-              headAccessory={headAccessory || undefined}
-              size={50}
-              animated
-              fastPreview
-            />
+            <HeaderBotStage3D bots={previewBots} size={76} />
             <div>
               <h2>Crear Bot Nuevo</h2>
-              <p className="modal-slug">
+              <p className="modal-subtitle">
                 Vista previa en vivo · Genera carpeta, AGENTS.md y Designer Toy 3D
               </p>
             </div>
@@ -274,7 +299,11 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
             <button
               type="submit"
               className="primary-btn create-submit-btn"
-              style={{ background: color }}
+              style={{
+                background: submitAccent.accent,
+                color: submitAccent.textColor,
+                border: `1px solid ${submitAccent.surfaceBorder}`,
+              }}
               disabled={submitting}
             >
               {submitting ? (

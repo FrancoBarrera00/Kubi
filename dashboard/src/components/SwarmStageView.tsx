@@ -40,11 +40,15 @@ function labelForActor(slug: string, bots: BotInfo[]): string {
 }
 
 function shortRole(role: string): string {
-  const withoutIntro = role
+  const clean = role
     .replace(/^Sos\s+[^,.—–-]+[,—–-]\s*/i, '')
-    .replace(/^Sos\s+/i, '');
-  const clean = withoutIntro.split(/[.;]/)[0]?.trim() ?? withoutIntro;
-  return clean.length > 34 ? `${clean.slice(0, 32)}…` : clean;
+    .replace(/^Sos\s+/i, '')
+    .replace(/^especialista\s+dedicado\s+a:\s*/i, '')
+    .split(/[.;]/)[0]
+    ?.trim();
+  if (!clean) return 'Especialista';
+  const capitalized = clean.charAt(0).toUpperCase() + clean.slice(1);
+  return capitalized.length > 34 ? `${capitalized.slice(0, 32)}…` : capitalized;
 }
 
 export function SwarmStageView({
@@ -65,6 +69,9 @@ export function SwarmStageView({
   onSelectBotRef.current = onSelectBot;
 
   const [commsCollapsed, setCommsCollapsed] = useState(false);
+  const [hoveredSlug, setHoveredSlug] = useState<string | null>(null);
+  const hoveredSlugRef = useRef<string | null>(null);
+  hoveredSlugRef.current = hoveredSlug;
 
   const activeSpeechBySlug = useMemo<Record<string, string>>(() => {
     const map: Record<string, string> = {};
@@ -84,6 +91,7 @@ export function SwarmStageView({
     const stage = new GrokDotsStage(canvasHostRef.current, {
       layoutMode: 'swarm',
       onSelectBot: (slug) => onSelectBotRef.current(slug),
+      onHoverBot: (slug) => setHoveredSlug(slug),
       onProjectUpdate: (anchors: ProjectedBotAnchor[]) => {
         for (const anchor of anchors) {
           const lbl = labelRefs.current[anchor.slug];
@@ -93,7 +101,8 @@ export function SwarmStageView({
           }
           const bbl = bubbleRefs.current[anchor.slug];
           if (bbl) {
-            bbl.style.opacity = anchor.visible ? '1' : '0';
+            const showBubble = anchor.visible && hoveredSlugRef.current === anchor.slug;
+            bbl.style.opacity = showBubble ? '1' : '0';
             bbl.style.transform = `translate3d(${anchor.bubbleX.toFixed(1)}px, ${anchor.bubbleY.toFixed(1)}px, 0) translate(-50%, -100%)`;
           }
         }
@@ -159,6 +168,10 @@ export function SwarmStageView({
                   }}
                   className={`stage-bot-label ${selectedSlug === bot.slug ? 'selected' : ''}`}
                   onClick={() => onSelectBot(bot.slug)}
+                  onMouseEnter={() => setHoveredSlug(bot.slug)}
+                  onMouseLeave={() =>
+                    setHoveredSlug((prev) => (prev === bot.slug ? null : prev))
+                  }
                 >
                   <div className="stage-label-name">{bot.name}</div>
                   <div className="stage-label-role">{shortRole(bot.role)}</div>

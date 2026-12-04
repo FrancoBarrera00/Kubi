@@ -337,8 +337,10 @@ export function WorkspaceDrawer({
                 <FileSpreadsheet size={24} className="ws-empty-icon" />
                 <p>Todavía no hay archivos generados acá.</p>
                 <span>
-                  Cuando {mode === 'team' ? 'el equipo' : bot?.name ?? 'el bot'} genere planillas
-                  `.xlsx`, `.csv` o reportes `.md`, aparecerán listos para previsualizar y
+                  Cuando {mode === 'team' ? 'el equipo' : bot?.name ?? 'el bot'} genere planillas{' '}
+                  <code className="ws-ext-chip">.xlsx</code>,{' '}
+                  <code className="ws-ext-chip">.csv</code> o reportes{' '}
+                  <code className="ws-ext-chip">.md</code>, aparecerán listos para previsualizar y
                   descargar.
                 </span>
               </div>

@@ -147,7 +147,10 @@ body,
   text-align: center;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.48);
   backdrop-filter: blur(10px);
-  will-change: transform;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  will-change: transform, opacity;
   z-index: 8;
 }
 
@@ -1346,6 +1349,19 @@ body,
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+.modal-subtitle {
+  margin-top: 2px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 450;
+  color: #94a3b8;
+  letter-spacing: -0.005em;
+}
+
+.create-bot-modal-header {
+  padding: 12px 20px;
+}
+
 .icon-button {
   background: rgba(30, 41, 59, 0.7);
   border: 1px solid var(--border);
@@ -2051,15 +2067,15 @@ body,
   background: #ef4444;
 }
 
-/* --- 2. Sidebar Izquierda Colapsable (256px · #0F1219) --- */
+/* --- 2. Sidebar Izquierda Colapsable (274px · #0F1219) --- */
 .fb-sidebar {
-  width: 256px;
+  width: 274px;
   min-width: 0;
   flex-shrink: 0;
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 16px 12px 14px;
+  padding: 16px 11px 14px;
   gap: 10px;
   background: #0f1219;
   border-right: 1px solid rgba(255, 255, 255, 0.06);
@@ -2195,9 +2211,9 @@ body,
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   width: 100%;
-  padding: 7px 9px;
+  padding: 7px 8px;
   border-radius: 11px;
   border: 1px solid transparent;
   background: transparent;
@@ -2699,6 +2715,7 @@ body,
   border-radius: 18px;
   border-bottom-right-radius: 5px;
   background: var(--bot-accent, #10b981);
+  border: 1px solid var(--bot-surface-border, transparent);
   color: var(--bot-user-text, #071019);
   font-size: 14.5px;
   font-weight: 500;
@@ -2889,6 +2906,7 @@ body,
   padding: 7px 12px;
   border-radius: 9px;
   background: var(--bot-accent, #10b981);
+  border: 1px solid var(--bot-surface-border, transparent);
   color: var(--bot-user-text, #071019);
   font-size: 12px;
   font-weight: 600;
@@ -2993,7 +3011,7 @@ body,
   width: 36px;
   height: 36px;
   border-radius: 11px;
-  border: none;
+  border: 1px solid var(--bot-surface-border, transparent);
   background: var(--bot-accent, #10b981);
   color: var(--bot-user-text, #071019);
   display: inline-flex;
@@ -3407,7 +3425,19 @@ body,
   font-size: 11.5px;
   color: #64748b;
   max-width: 300px;
-  line-height: 1.45;
+  line-height: 1.55;
+}
+
+.ws-ext-chip {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #cbd5e1;
+  line-height: 1.35;
 }
 
 .ws-empty-icon {
