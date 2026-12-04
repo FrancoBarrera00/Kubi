@@ -28,6 +28,10 @@ const TOY_BODY_TYPES = [
   'flameDrop',
   'hoodedSphere',
   'bentoFolder',
+  'softCloud',
+  'cuteGhost',
+  'roundedDiamond',
+  'retroRobot',
 ] as const;
 const TOY_FACE_STYLES = [
   'architectSpecs',
@@ -36,6 +40,9 @@ const TOY_FACE_STYLES = [
   'sparkleBlush',
   'scannerMonocle',
   'curiousBento',
+  'minimalDots',
+  'chillRelaxed',
+  'happyArcs',
 ] as const;
 const TOY_HEAD_ACCESSORIES = [
   'techVisorBadge',
@@ -745,6 +752,48 @@ function botsLiveApiPlugin(): Plugin {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.end(JSON.stringify({ fileName: path.basename(target), relativePath: relPath, content }));
+        return;
+      }
+
+      // PUT /api/bot-memory
+      if (urlObj.pathname === '/api/bot-memory' && req.method === 'PUT') {
+        const body = await readJsonBody(req);
+        const slug = typeof body.slug === 'string' ? body.slug.trim() : '';
+        const content = typeof body.content === 'string' ? body.content : '';
+
+        if (!/^[a-z0-9-_]+$/i.test(slug)) {
+          res.statusCode = 400;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ error: 'Identificador de bot inválido.' }));
+          return;
+        }
+        if (/AIza[0-9A-Za-z-_]{20,}|sk-[0-9A-Za-z]{20,}|GEMINI_API_KEY\s*=/i.test(content)) {
+          res.statusCode = 400;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(
+            JSON.stringify({
+              error: 'Por seguridad no se permite guardar API keys ni secretos en memoria.md.',
+            })
+          );
+          return;
+        }
+
+        const botDir = path.resolve(botsDir, slug);
+        const memPath = path.resolve(botDir, 'memoria.md');
+        if (!isInsideDir(botsDir, memPath)) {
+          res.statusCode = 403;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ error: 'Ruta fuera de bots/' }));
+          return;
+        }
+
+        await fs.access(botDir);
+        const normalized = content.endsWith('\n') ? content : `${content}\n`;
+        await fs.writeFile(memPath, normalized, 'utf-8');
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify({ ok: true, memoria: normalized }));
         return;
       }
 

@@ -40,6 +40,7 @@ bots/*
 **/chat_history.json
 bots/team_chat_history.json
 bots/pipeline_events.json
+teams/
 **/workspace/*
 !**/.gitkeep
 

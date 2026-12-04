@@ -16,7 +16,10 @@ export interface ProjectedBotAnchor {
   visible: boolean;
 }
 
+export type StageLayoutMode = 'spotlight' | 'swarm';
+
 export interface StageCallbacks {
+  layoutMode?: StageLayoutMode;
   onSelectBot?: (slug: string) => void;
   onHoverBot?: (slug: string | null) => void;
   onProjectUpdate?: (anchors: ProjectedBotAnchor[]) => void;
@@ -104,6 +107,7 @@ export class GrokDotsStage {
   private bots = new Map<string, BotCharacter3D>();
   private transfers = new Map<string, ActiveTransferVisual>();
   private callbacks: StageCallbacks;
+  private layoutMode: StageLayoutMode;
   private selectedSlug: string | null = null;
   private hoveredSlug: string | null = null;
   private rafId = 0;
@@ -114,6 +118,7 @@ export class GrokDotsStage {
   constructor(container: HTMLElement, callbacks: StageCallbacks = {}) {
     this.container = container;
     this.callbacks = callbacks;
+    this.layoutMode = callbacks.layoutMode ?? 'swarm';
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#0B0D13');
@@ -164,8 +169,11 @@ export class GrokDotsStage {
 
   private handleResize = (): void => {
     if (this.disposed) return;
-    const width = Math.max(this.container.clientWidth, 1);
-    const height = Math.max(this.container.clientHeight, 1);
+    const rawW = this.container.clientWidth;
+    const rawH = this.container.clientHeight;
+    if (rawW <= 0 || rawH <= 0) return;
+    const width = Math.max(rawW, 1);
+    const height = Math.max(rawH, 1);
     const clampedDpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 1.5);
     this.renderer.setPixelRatio(clampedDpr);
     this.camera.aspect = width / height;
@@ -204,6 +212,12 @@ export class GrokDotsStage {
 
   public setSelectedSlug(slug: string | null): void {
     this.selectedSlug = slug;
+  }
+
+  public setLayoutMode(mode: StageLayoutMode): void {
+    if (this.layoutMode === mode) return;
+    this.layoutMode = mode;
+    this.layoutBots();
   }
 
   public syncBots(botList: BotInfo[]): void {
@@ -344,11 +358,42 @@ export class GrokDotsStage {
     const count = chars.length;
     if (count === 0) return;
 
-    const aspect = Math.max(this.camera.aspect, 0.65);
+    const aspect = Math.max(this.camera.aspect, 0.35);
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+
+    // Modo Spotlight (1 Designer Toy protagonista o dupla Raúl + José en la columna derecha)
+    if (this.layoutMode === 'spotlight' && count <= 2) {
+      const spacingX = 2.85;
+      chars.forEach((char, index) => {
+        const x = count === 1 ? 0 : (index - 0.5) * spacingX;
+        const y = count === 1 ? 0.08 : 0.05;
+        char.gridRow = 0;
+        char.gridCol = index;
+        char.targetPosition.set(x, y, 0);
+        if (char.root.position.lengthSq() === 0) {
+          char.root.position.copy(char.targetPosition);
+        }
+      });
+
+      const lowestY = Math.min(...chars.map((c) => c.targetPosition.y));
+      this.studioRig.floorMesh.position.y = lowestY - 1.12;
+
+      const halfSpanX = count === 1 ? 1.72 : spacingX * 0.5 + 1.55;
+      const halfSpanY = count === 1 ? 2.05 : 2.35;
+      const zForWidth = halfSpanX / (tanHalfFov * aspect);
+      const zForHeight = halfSpanY / tanHalfFov;
+      const desiredZ = Math.max(count === 1 ? 5.65 : 7.5, zForWidth, zForHeight);
+
+      this.camera.position.set(0, count === 1 ? 0.42 : 0.52, desiredZ);
+      this.camera.lookAt(0, count === 1 ? 0.02 : -0.02, 0);
+      return;
+    }
+
+    const swarmAspect = Math.max(aspect, 0.65);
     const cols = count <= 3 ? count : Math.min(3, Math.ceil(count / 2));
     const rows = Math.ceil(count / cols);
 
-    const spacingX = aspect < 1.05 ? 3.55 : 4.05;
+    const spacingX = swarmAspect < 1.05 ? 3.55 : 4.05;
     const spacingY = 3.55;
 
     chars.forEach((char, index) => {
@@ -373,13 +418,12 @@ export class GrokDotsStage {
     this.studioRig.floorMesh.position.y = lowestY - 1.12;
 
     // Cálculo exacto de frustum para encuadre limpio sin solapamientos
-    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     const halfSpanX = ((cols - 1) * spacingX) * 0.5 + 1.95;
     const verticalSpan = (rows - 1) * spacingY + 3.45;
     // Dejar ~28% de margen vertical libre repartido entre el header HUD superior y las etiquetas inferiores
     const halfSpanY = (verticalSpan / 0.72) * 0.5;
 
-    const zForWidth = halfSpanX / (tanHalfFov * aspect);
+    const zForWidth = halfSpanX / (tanHalfFov * swarmAspect);
     const zForHeight = halfSpanY / tanHalfFov;
     const desiredZ = Math.max(10.2, zForWidth, zForHeight);
 

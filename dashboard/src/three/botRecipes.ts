@@ -6,7 +6,11 @@ export type ToyBodyType =
   | 'androidChubby'  // Asistente: cápsula-androide chubby porcelana + cintura + pods laterales
   | 'flameDrop'      // Creador: gota-llama suave asimétrica + base degradada + manitos
   | 'hoodedSphere'   // Investigador: esfera encapuchada / cuello alto misterioso
-  | 'bentoFolder';   // Organizador: cajita bento / carpeta redondeada con tapa articulada
+  | 'bentoFolder'    // Organizador: cajita bento / carpeta redondeada con tapa articulada
+  | 'softCloud'      // Nube suave mullida multi-lóbulo
+  | 'cuteGhost'      // Fantasmita flotante con ondas inferiores suaves
+  | 'roundedDiamond' // Diamante redondeado biselado estilo gema futurista
+  | 'retroRobot';    // Robot retro CRT redondeado con antenas laterales
 
 export type ToyFaceStyle =
   | 'architectSpecs' // Ojos redondeados con párpados + anteojos rectangulares titanio
@@ -14,7 +18,10 @@ export type ToyFaceStyle =
   | 'ledVisor'       // Visor negro curvo brillante + 2 ojos LED cian mutables
   | 'sparkleBlush'   // Ojos grandes expresivos con catchlight + rubor cálido
   | 'scannerMonocle' // 1 ojo expresivo + monóculo óptico luminoso cian con aro metálico
-  | 'curiousBento';  // Ojos chicos prolijos y curiosos con parpadeo rápido
+  | 'curiousBento'   // Ojos chicos prolijos y curiosos con parpadeo rápido
+  | 'minimalDots'    // Minimalista | | cápsulas limpias verticales
+  | 'chillRelaxed'   // Chill / relajados con párpados suaves y media sonrisa
+  | 'happyArcs';     // Felices ^ ^ arqueados + rubor sutil
 
 export type ToyHeadAccessory =
   | 'techVisorBadge'   // Mini visera/gorra técnica + insignia geométrica en pecho
@@ -55,6 +62,10 @@ const BODY_POOL: ToyBodyType[] = [
   'flameDrop',
   'hoodedSphere',
   'bentoFolder',
+  'softCloud',
+  'cuteGhost',
+  'roundedDiamond',
+  'retroRobot',
 ];
 
 const FACE_POOL: ToyFaceStyle[] = [
@@ -64,6 +75,9 @@ const FACE_POOL: ToyFaceStyle[] = [
   'sparkleBlush',
   'scannerMonocle',
   'curiousBento',
+  'minimalDots',
+  'chillRelaxed',
+  'happyArcs',
 ];
 
 const ACCESSORY_POOL: ToyHeadAccessory[] = [

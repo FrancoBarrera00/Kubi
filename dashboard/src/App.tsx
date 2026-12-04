@@ -1,43 +1,33 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Activity,
-  Brain,
-  Sparkles,
-  Radio,
-  MessageSquare,
-  FileSpreadsheet,
-  FolderOpen,
-  Eye,
-  ArrowRight,
-  KeyRound,
-  Users,
-  LayoutGrid,
-  ChevronDown,
-  ChevronUp,
-  Plus,
-} from 'lucide-react';
-import { GrokDotsStage, type ProjectedBotAnchor } from './three/GrokDotsStage';
-import { MemoryModal } from './components/MemoryModal';
-import { FilePreviewModal } from './components/FilePreviewModal';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { ApiKeyModal } from './components/ApiKeyModal';
 import { CreateBotModal } from './components/CreateBotModal';
-import { ChatPanel } from './components/ChatPanel';
+import { CreateTeamModal } from './components/CreateTeamModal';
+import { ChatPanel, contrastTextForHex, hexToRgb } from './components/ChatPanel';
+import {
+  LeftNavRail,
+  type ChatMode,
+  type MainViewMode,
+} from './components/LeftNavRail';
+import {
+  WorkspaceDrawer,
+  collectBotFiles,
+  type DrawerTab,
+} from './components/WorkspaceDrawer';
+import { SwarmStageView } from './components/SwarmStageView';
 import {
   DEFAULT_GEMINI_MODEL,
   buildGeminiHeaders,
   getStoredGeminiKey,
   getStoredGeminiModel,
 } from './utils/geminiStorage';
-import {
-  STATE_META,
-  type BotInfo,
-  type BotState,
-  type BotsApiResponse,
-  type PipelineEvent,
-  type ReadyFile,
+import type {
+  BotInfo,
+  BotState,
+  BotsApiResponse,
+  PipelineEvent,
+  ReadyFile,
+  TeamConfig,
 } from './types';
-
-type SidebarTab = 'direct' | 'team' | 'bots';
 
 const DEMO_SEQUENCE: Array<{ state: BotState; task: string; progress: number }> = [
   { state: 'working', task: 'Clasificando 23 archivos en Descargas...', progress: 68 },
@@ -46,57 +36,63 @@ const DEMO_SEQUENCE: Array<{ state: BotState; task: string; progress: number }> 
   { state: 'done', task: 'Panel_Gastos_2026-12.xlsx generado y enviado a José', progress: 100 },
 ];
 
-function formatShortTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString('es-AR', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
+const PRIORITY_SLUGS = [
+  'raul',
+  'jose',
+  'sofia',
+  'sofia-encuestadora',
+  'asistente-personal',
+  'creador-contenido',
+  'investigador-grokar',
+  'organizador-descargas',
+];
+
+const FALLBACK_DEFAULT_TEAM: TeamConfig = {
+  id: 'raul-jose',
+  name: 'Raúl + José',
+  memberSlugs: ['raul', 'jose'],
+  routingRule:
+    'Raúl arma el panel Excel de gastos y balance mensual; José analiza el sobrante y diseña la estrategia de inversión rumbo a 2027.',
+  isDefault: true,
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
+
+function sortBotsForRail(bots: BotInfo[]): BotInfo[] {
+  return [...bots].sort((a, b) => {
+    const idxA = PRIORITY_SLUGS.indexOf(a.slug);
+    const idxB = PRIORITY_SLUGS.indexOf(b.slug);
+    if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+    if (idxA !== -1) return -1;
+    if (idxB !== -1) return 1;
+    return a.name.localeCompare(b.name, 'es');
   });
 }
 
-function labelForActor(slug: string, bots: BotInfo[]): string {
-  if (slug === 'usuario') return 'Usuario';
-  return bots.find((b) => b.slug === slug)?.name ?? slug;
-}
-
-function shortRole(role: string): string {
-  const withoutIntro = role
-    .replace(/^Sos\s+[^,.—–-]+[,—–-]\s*/i, '')
-    .replace(/^Sos\s+/i, '');
-  const clean = withoutIntro.split(/[.;]/)[0]?.trim() ?? withoutIntro;
-  return clean.length > 34 ? `${clean.slice(0, 32)}…` : clean;
-}
-
 export function App() {
-  const canvasHostRef = useRef<HTMLDivElement | null>(null);
-  const stageRef = useRef<GrokDotsStage | null>(null);
-  const labelRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  const bubbleRefs = useRef<Record<string, HTMLDivElement | null>>({});
-
   const [liveBots, setLiveBots] = useState<BotInfo[]>([]);
   const [liveEvents, setLiveEvents] = useState<PipelineEvent[]>([]);
   const [liveReadyFiles, setLiveReadyFiles] = useState<ReadyFile[]>([]);
+  const [teams, setTeams] = useState<TeamConfig[]>([FALLBACK_DEFAULT_TEAM]);
+
+  const [viewMode, setViewMode] = useState<MainViewMode>('chat');
+  const [chatMode, setChatMode] = useState<ChatMode>('direct');
   const [selectedSlug, setSelectedSlug] = useState<string | null>('raul');
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('team');
-  const [inspectSlug, setInspectSlug] = useState<string | null>(null);
-  const [filePreview, setFilePreview] = useState<{
-    fileName: string;
-    relativePath: string;
-    content: string;
-  } | null>(null);
+  const [selectedTeamId, setSelectedTeamId] = useState<string>('raul-jose');
+  const [drawerTab, setDrawerTab] = useState<DrawerTab | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+
   const [apiKeyConfigured, setApiKeyConfigured] = useState(() => Boolean(getStoredGeminiKey()));
-  const [geminiModel, setGeminiModel] = useState(() => getStoredGeminiModel() || DEFAULT_GEMINI_MODEL);
+  const [geminiModel, setGeminiModel] = useState(
+    () => getStoredGeminiModel() || DEFAULT_GEMINI_MODEL
+  );
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
   const [showCreateBotModal, setShowCreateBotModal] = useState(false);
+  const [showCreateTeamModal, setShowCreateTeamModal] = useState(false);
+
   const [demoMode, setDemoMode] = useState(false);
   const [demoTick, setDemoTick] = useState(0);
-  const [commsCollapsed, setCommsCollapsed] = useState(false);
   const [connected, setConnected] = useState(true);
-  const [lastSync, setLastSync] = useState<string>('');
 
-  // Consultar estado de GEMINI_API_KEY
   useEffect(() => {
     fetch('/api/config/status', {
       cache: 'no-store',
@@ -110,9 +106,17 @@ export function App() {
         }
       })
       .catch(() => undefined);
+
+    fetch('/api/teams', { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((data: { teams?: TeamConfig[] }) => {
+        if (Array.isArray(data.teams) && data.teams.length > 0) {
+          setTeams(data.teams);
+        }
+      })
+      .catch(() => undefined);
   }, []);
 
-  // Polling cada 500ms al endpoint local /api/bots
   useEffect(() => {
     let active = true;
 
@@ -126,13 +130,6 @@ export function App() {
         setLiveEvents(data.events ?? []);
         setLiveReadyFiles(data.readyFiles ?? []);
         setConnected(true);
-        setLastSync(
-          new Date(data.timestamp).toLocaleTimeString('es-AR', {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-          })
-        );
       } catch {
         if (active) setConnected(false);
       }
@@ -154,9 +151,11 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [demoMode]);
 
+  const orderedBots = useMemo(() => sortBotsForRail(liveBots), [liveBots]);
+
   const displayedBots = useMemo<BotInfo[]>(() => {
-    if (!demoMode) return liveBots;
-    return liveBots.map((bot, idx) => {
+    if (!demoMode) return orderedBots;
+    return orderedBots.map((bot, idx) => {
       if (bot.slug === 'raul') {
         return {
           ...bot,
@@ -193,12 +192,12 @@ export function App() {
         },
       };
     });
-  }, [liveBots, demoMode, demoTick]);
+  }, [orderedBots, demoMode, demoTick]);
 
   const displayedEvents = useMemo<PipelineEvent[]>(() => {
     if (!demoMode) return liveEvents;
-    const hasRaul = liveBots.some((b) => b.slug === 'raul');
-    const hasJose = liveBots.some((b) => b.slug === 'jose');
+    const hasRaul = orderedBots.some((b) => b.slug === 'raul');
+    const hasJose = orderedBots.some((b) => b.slug === 'jose');
     const now = new Date().toISOString();
     if (hasRaul && hasJose) {
       return [
@@ -224,7 +223,7 @@ export function App() {
       ];
     }
     return liveEvents;
-  }, [demoMode, liveBots, liveEvents]);
+  }, [demoMode, orderedBots, liveEvents]);
 
   const displayedFiles = useMemo<ReadyFile[]>(() => {
     if (liveReadyFiles.length > 0 || !demoMode) return liveReadyFiles;
@@ -241,61 +240,55 @@ export function App() {
     ];
   }, [liveReadyFiles, demoMode]);
 
-  const activeSpeechBySlug = useMemo<Record<string, string>>(() => {
-    const map: Record<string, string> = {};
-    const latest = displayedEvents[displayedEvents.length - 1];
-    if (latest) {
-      const speaker = latest.from !== 'usuario' ? latest.from : latest.to;
-      if (speaker && speaker !== 'usuario') {
-        map[speaker] =
-          latest.text.length > 74 ? `${latest.text.slice(0, 72)}…` : latest.text;
-      }
-    }
-    return map;
-  }, [displayedEvents]);
+  const selectedBot = useMemo(
+    () => displayedBots.find((b) => b.slug === selectedSlug) ?? displayedBots[0] ?? null,
+    [displayedBots, selectedSlug]
+  );
 
-  const handleSelectBotFromStage = (slug: string) => {
+  const activeTeam = useMemo(
+    () => teams.find((t) => t.id === selectedTeamId) ?? teams[0] ?? FALLBACK_DEFAULT_TEAM,
+    [teams, selectedTeamId]
+  );
+
+  const activeBotFiles = useMemo(
+    () => collectBotFiles(chatMode, selectedBot, displayedBots, displayedFiles, activeTeam),
+    [chatMode, selectedBot, displayedBots, displayedFiles, activeTeam]
+  );
+
+  const activeThemeHex = useMemo(() => {
+    if (chatMode === 'team') {
+      const firstMember = displayedBots.find((b) => b.slug === activeTeam.memberSlugs[0]);
+      return firstMember?.status.color ?? '#10B981';
+    }
+    return selectedBot?.status.color ?? '#10B981';
+  }, [chatMode, activeTeam, displayedBots, selectedBot]);
+
+  const ambientThemeStyle = useMemo<CSSProperties>(() => {
+    const { r, g, b } = hexToRgb(activeThemeHex);
+    const contrast = contrastTextForHex(activeThemeHex);
+    return {
+      '--bot-accent': activeThemeHex,
+      '--bot-accent-rgb': `${r}, ${g}, ${b}`,
+      '--bot-accent-ambient': `rgba(${r}, ${g}, ${b}, 0.085)`,
+      '--bot-accent-soft': `rgba(${r}, ${g}, ${b}, 0.12)`,
+      '--bot-accent-mid': `rgba(${r}, ${g}, ${b}, 0.22)`,
+      '--bot-accent-border': `rgba(${r}, ${g}, ${b}, 0.34)`,
+      '--bot-accent-glow': `rgba(${r}, ${g}, ${b}, 0.24)`,
+      '--bot-user-text': contrast,
+    } as CSSProperties;
+  }, [activeThemeHex]);
+
+  const handleSelectBot = (slug: string) => {
     setSelectedSlug(slug);
-    setSidebarTab('direct');
+    setChatMode('direct');
+    setViewMode('chat');
   };
 
-  useEffect(() => {
-    if (!canvasHostRef.current) return;
-    const stage = new GrokDotsStage(canvasHostRef.current, {
-      onSelectBot: (slug) => handleSelectBotFromStage(slug),
-      onProjectUpdate: (anchors: ProjectedBotAnchor[]) => {
-        for (const anchor of anchors) {
-          const lbl = labelRefs.current[anchor.slug];
-          if (lbl) {
-            lbl.style.opacity = anchor.visible ? '1' : '0';
-            lbl.style.transform = `translate3d(${anchor.labelX.toFixed(1)}px, ${anchor.labelY.toFixed(1)}px, 0) translate(-50%, 0)`;
-          }
-          const bbl = bubbleRefs.current[anchor.slug];
-          if (bbl) {
-            bbl.style.opacity = anchor.visible ? '1' : '0';
-            bbl.style.transform = `translate3d(${anchor.bubbleX.toFixed(1)}px, ${anchor.bubbleY.toFixed(1)}px, 0) translate(-50%, -100%)`;
-          }
-        }
-      },
-    });
-    stageRef.current = stage;
-    return () => {
-      stage.dispose();
-      stageRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    stageRef.current?.syncBots(displayedBots);
-  }, [displayedBots]);
-
-  useEffect(() => {
-    stageRef.current?.syncTransfers(displayedEvents);
-  }, [displayedEvents]);
-
-  useEffect(() => {
-    stageRef.current?.setSelectedSlug(selectedSlug);
-  }, [selectedSlug]);
+  const handleSelectTeam = (teamId: string) => {
+    setSelectedTeamId(teamId);
+    setChatMode('team');
+    setViewMode('chat');
+  };
 
   const handleOpenFolder = async (relativePath: string) => {
     try {
@@ -305,417 +298,84 @@ export function App() {
         body: JSON.stringify({ relativePath }),
       });
     } catch {
-      // Silencioso si el servidor no responde
+      // Silencioso si el servidor local no responde
     }
   };
 
-  const handlePreviewFile = async (file: ReadyFile) => {
-    try {
-      const res = await fetch(
-        `/api/file-preview?path=${encodeURIComponent(file.relativePath)}`
-      );
-      if (!res.ok) throw new Error('No se pudo leer el archivo');
-      const data = (await res.json()) as {
-        fileName: string;
-        relativePath: string;
-        content: string;
-      };
-      setFilePreview(data);
-    } catch {
-      setFilePreview({
-        fileName: file.fileName,
-        relativePath: file.relativePath,
-        content:
-          file.summary ??
-          `Archivo disponible en ${file.relativePath}. Usá "Abrir carpeta" para verlo.`,
-      });
-    }
+  const handleMemorySaved = (slug: string, newContent: string) => {
+    setLiveBots((prev) =>
+      prev.map((b) => (b.slug === slug ? { ...b, memoria: newContent } : b))
+    );
   };
-
-  const selectedBot = useMemo(
-    () =>
-      displayedBots.find((b) => b.slug === selectedSlug) ?? displayedBots[0] ?? null,
-    [displayedBots, selectedSlug]
-  );
-
-  const inspectedBot = useMemo(
-    () => displayedBots.find((b) => b.slug === inspectSlug) ?? null,
-    [displayedBots, inspectSlug]
-  );
-
-  const activeCount = displayedBots.filter(
-    (b) => b.status.state === 'working' || b.status.state === 'thinking'
-  ).length;
-  const approvalCount = displayedBots.filter(
-    (b) => b.status.state === 'waiting_approval'
-  ).length;
 
   return (
-    <div className="app-shell">
-      <main className="stage-area">
-        <div className="stage-viewport">
-          <div ref={canvasHostRef} className="canvas-host" />
+    <div className="fb-app-shell">
+      <LeftNavRail
+        bots={displayedBots}
+        teams={teams}
+        selectedSlug={selectedBot?.slug ?? selectedSlug}
+        selectedTeamId={activeTeam.id}
+        chatMode={chatMode}
+        viewMode={viewMode}
+        collapsed={!sidebarOpen}
+        apiKeyConfigured={apiKeyConfigured}
+        geminiModel={geminiModel}
+        connected={connected}
+        onSelectBot={handleSelectBot}
+        onSelectTeam={handleSelectTeam}
+        onToggleSwarm={() => setViewMode((m) => (m === 'swarm' ? 'chat' : 'swarm'))}
+        onOpenCreateBot={() => setShowCreateBotModal(true)}
+        onOpenCreateTeam={() => setShowCreateTeamModal(true)}
+        onOpenApiKey={() => setShowApiKeyModal(true)}
+      />
 
-          {/* Etiquetas limpias proyectadas debajo de cada personaje + globos arriba */}
-          <div className="stage-overlay">
-            {displayedBots.map((bot) => {
-              const meta = STATE_META[bot.status.state];
-              const speech = activeSpeechBySlug[bot.slug];
-              return (
-                <div key={bot.slug}>
-                  {speech && (
-                    <div
-                      ref={(el) => {
-                        bubbleRefs.current[bot.slug] = el;
-                      }}
-                      className="bot-speech-bubble"
-                    >
-                      <span>{speech}</span>
-                    </div>
-                  )}
-
-                  <div
-                    ref={(el) => {
-                      labelRefs.current[bot.slug] = el;
-                    }}
-                    className={`stage-bot-label ${selectedSlug === bot.slug ? 'selected' : ''}`}
-                    onClick={() => handleSelectBotFromStage(bot.slug)}
-                  >
-                    <div className="stage-label-name">{bot.name}</div>
-                    <div className="stage-label-role">{shortRole(bot.role)}</div>
-                    <span
-                      className="stage-state-pill"
-                      style={{ background: meta.badgeBg, color: meta.badgeText }}
-                    >
-                      <span className="state-dot" style={{ background: meta.dot }} />
-                      {meta.label}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          <header className="top-hud">
-            <div className="brand-block">
-              <div className="brand-pill">
-                <Radio size={14} className={connected ? 'pulse-live' : ''} />
-                <span>{connected ? 'LIVE · 500ms' : 'DESCONECTADO'}</span>
-              </div>
-              <h1>Fábrica de Bots · Monitor 3D</h1>
-              <p className="hud-subtitle">
-                Hacé clic en cualquier Designer Toy para chatear 1 a 1 o usá el modo Equipo (Raúl + José)
-              </p>
-            </div>
-
-            <div className="hud-actions">
-              <div className="stat-chip">
-                <Activity size={14} />
-                <span>{displayedBots.length} bots</span>
-                {activeCount > 0 && <strong className="accent-purple">· {activeCount} activos</strong>}
-                {approvalCount > 0 && (
-                  <strong className="accent-amber">· {approvalCount} esperando OK</strong>
-                )}
-              </div>
-
-              <button
-                type="button"
-                className="demo-toggle create-bot-btn"
-                onClick={() => setShowCreateBotModal(true)}
-                title="Crear un nuevo bot con AGENTS.md especializado y Designer Toy 3D único"
-              >
-                <Plus size={14} />
-                <span>Crear Bot</span>
-              </button>
-
-              <button
-                type="button"
-                className={`demo-toggle ${apiKeyConfigured ? 'key-ok' : 'key-missing'}`}
-                onClick={() => setShowApiKeyModal(true)}
-                title="Configurar GEMINI_API_KEY en localStorage y .env local"
-              >
-                <KeyRound size={14} />
-                <span>{apiKeyConfigured ? 'API Key OK' : 'API Key'}</span>
-              </button>
-
-              <button
-                type="button"
-                className={`demo-toggle ${demoMode ? 'active' : ''}`}
-                onClick={() => setDemoMode((v) => !v)}
-                title="Simula a Raúl transfiriendo el Excel a José y el swarm trabajando"
-              >
-                <Sparkles size={14} />
-                <span>{demoMode ? 'Modo Demo ON' : 'Simular Swarm'}</span>
-              </button>
-            </div>
-          </header>
-        </div>
-
-        {/* Barra Inferior Fija de Coordinación en Vivo (fuera del escenario 3D, cero solapamiento) */}
-        {displayedEvents.length > 0 && (
-          <section
-            className={`comms-dock ${commsCollapsed ? 'collapsed' : ''}`}
-            aria-label="Barra inferior de coordinación entre bots"
-          >
-            <div className="comms-header">
-              <div className="comms-header-title">
-                <MessageSquare size={13} />
-                <span>Coordinación en Vivo</span>
-                <span className="comms-count">{displayedEvents.length}</span>
-              </div>
-              <button
-                type="button"
-                className="comms-collapse-btn"
-                onClick={() => setCommsCollapsed((v) => !v)}
-                title={commsCollapsed ? 'Expandir barra' : 'Minimizar barra'}
-              >
-                {commsCollapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              </button>
-            </div>
-
-            {!commsCollapsed && (
-              <div className="comms-list">
-                {displayedEvents.slice(-3).map((ev) => (
-                  <div
-                    key={ev.id}
-                    className={`comms-bubble ${ev.type === 'file_transfer' ? 'transfer' : ''}`}
-                  >
-                    <div className="comms-route">
-                      <strong>{labelForActor(ev.from, displayedBots)}</strong>
-                      <ArrowRight size={11} />
-                      <strong>{labelForActor(ev.to, displayedBots)}</strong>
-                      {ev.fileName && (
-                        <span className="comms-file-pill">
-                          <FileSpreadsheet size={11} />
-                          {ev.fileName}
-                        </span>
-                      )}
-                      <span className="comms-time">{formatShortTime(ev.timestamp)}</span>
-                    </div>
-                    <p className="comms-text">{ev.text}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-      </main>
-
-      <aside className="sidebar sidebar-wide">
-        <nav className="sidebar-tabs" aria-label="Modos del panel">
-          <button
-            type="button"
-            className={`tab-btn ${sidebarTab === 'team' ? 'active' : ''}`}
-            onClick={() => setSidebarTab('team')}
-          >
-            <Users size={14} />
-            <span>Raúl + José</span>
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${sidebarTab === 'direct' ? 'active' : ''}`}
-            style={
-              sidebarTab === 'direct' && selectedBot
-                ? {
-                    borderColor: `${selectedBot.status.color}77`,
-                    background: `${selectedBot.status.color}1f`,
-                    color: '#f8fafc',
-                  }
-                : undefined
-            }
-            onClick={() => setSidebarTab('direct')}
-          >
-            <span
-              className="tab-color-dot"
-              style={{ background: selectedBot?.status.color ?? '#38BDF8' }}
-            />
-            <span>{selectedBot ? selectedBot.name : 'Chat 1 a 1'}</span>
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${sidebarTab === 'bots' ? 'active' : ''}`}
-            onClick={() => setSidebarTab('bots')}
-          >
-            <LayoutGrid size={14} />
-            <span>Bots ({displayedBots.length})</span>
-          </button>
-        </nav>
-
-        {sidebarTab === 'direct' || sidebarTab === 'team' ? (
+      {viewMode === 'swarm' ? (
+        <SwarmStageView
+          bots={displayedBots}
+          events={displayedEvents}
+          selectedSlug={selectedBot?.slug ?? selectedSlug}
+          connected={connected}
+          demoMode={demoMode}
+          onToggleDemo={() => setDemoMode((v) => !v)}
+          onSelectBot={handleSelectBot}
+          onBackToChat={() => setViewMode('chat')}
+        />
+      ) : (
+        <main className="fb-main-column" style={ambientThemeStyle}>
           <ChatPanel
-            mode={sidebarTab}
+            mode={chatMode}
             bot={selectedBot}
+            activeTeam={activeTeam}
             allBots={displayedBots}
+            readyFiles={displayedFiles}
+            filesCount={activeBotFiles.length}
+            activeDrawerTab={drawerTab}
+            sidebarOpen={sidebarOpen}
             apiKeyConfigured={apiKeyConfigured}
+            onToggleSidebar={() => setSidebarOpen((v) => !v)}
+            onOpenFiles={() =>
+              setDrawerTab((prev) => (prev === 'files' ? null : 'files'))
+            }
+            onOpenMemory={() =>
+              setDrawerTab((prev) => (prev === 'memory' ? null : 'memory'))
+            }
             onOpenApiKey={() => setShowApiKeyModal(true)}
-            onInspectMemory={(slug) => setInspectSlug(slug)}
             onOpenFolder={(rel) => void handleOpenFolder(rel)}
           />
-        ) : (
-          <div className="cards-list">
-            <div className="sync-row">
-              <span className="sync-label">
-                {demoMode ? 'Simulación activa' : `Última lectura: ${lastSync || '...'}`}
-              </span>
-            </div>
-            {displayedBots.map((bot) => {
-              const meta = STATE_META[bot.status.state];
-              const isSelected = selectedSlug === bot.slug;
-              const isWaiting = bot.status.state === 'waiting_approval';
 
-              return (
-                <article
-                  key={bot.slug}
-                  className={`bot-card ${isSelected ? 'selected' : ''} ${
-                    isWaiting ? 'waiting' : ''
-                  }`}
-                  onClick={() => handleSelectBotFromStage(bot.slug)}
-                >
-                  <div className="card-top">
-                    <div className="card-identity">
-                      {bot.avatarUrl ? (
-                        <img
-                          src={bot.avatarUrl}
-                          alt={bot.name}
-                          className="bot-avatar"
-                          style={{ borderColor: bot.status.color }}
-                        />
-                      ) : (
-                        <span
-                          className="color-orb"
-                          style={{
-                            background: bot.status.color,
-                            boxShadow: `0 0 14px ${bot.status.color}`,
-                          }}
-                        />
-                      )}
-                      <div>
-                        <h3>{bot.name}</h3>
-                        <span className="bot-slug">/{bot.slug}</span>
-                      </div>
-                    </div>
-
-                    <span
-                      className="state-badge"
-                      style={{ background: meta.badgeBg, color: meta.badgeText }}
-                    >
-                      <span className="state-dot" style={{ background: meta.dot }} />
-                      {meta.label}
-                    </span>
-                  </div>
-
-                  <p className="bot-role">{bot.role}</p>
-
-                  <div className="task-box">
-                    <span className="task-label">Tarea actual</span>
-                    <p className="task-text">{bot.status.currentTask}</p>
-                  </div>
-
-                  <div className="progress-block">
-                    <div className="progress-track">
-                      <div
-                        className="progress-fill"
-                        style={{
-                          width: `${bot.status.progress}%`,
-                          background: isWaiting ? '#F59E0B' : bot.status.color,
-                        }}
-                      />
-                    </div>
-                    <span className="progress-pct">{bot.status.progress}%</span>
-                  </div>
-
-                  <div className="card-footer card-footer-split">
-                    <button
-                      type="button"
-                      className="inspect-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleSelectBotFromStage(bot.slug);
-                      }}
-                    >
-                      <MessageSquare size={13} />
-                      <span>Chatear</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="inspect-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setInspectSlug(bot.slug);
-                      }}
-                    >
-                      <Brain size={13} />
-                      <span>Memoria</span>
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Bandeja de Archivos Listos siempre accesible abajo */}
-        <section className="ready-tray">
-          <div className="tray-header">
-            <FileSpreadsheet size={15} color="#34D399" />
-            <h3>Archivos Listos</h3>
-            <span className="tray-count">{displayedFiles.length}</span>
-          </div>
-
-          {displayedFiles.length === 0 ? (
-            <p className="tray-empty">
-              Los archivos `.xlsx` y reportes `.md` generados aparecerán acá.
-            </p>
-          ) : (
-            <div className="tray-list">
-              {displayedFiles.slice(0, 3).map((file) => (
-                <div key={file.relativePath} className="tray-item">
-                  <div className="tray-item-info">
-                    <span className={`ext-pill ${file.extension.toLowerCase()}`}>
-                      {file.extension}
-                    </span>
-                    <div className="tray-item-text">
-                      <strong title={file.fileName}>{file.fileName}</strong>
-                      <span>{file.summary ?? `Por ${file.botName}`}</span>
-                    </div>
-                  </div>
-                  <div className="tray-item-actions">
-                    <button
-                      type="button"
-                      className="mini-btn"
-                      onClick={() => void handlePreviewFile(file)}
-                      title="Ver resumen"
-                    >
-                      <Eye size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className="mini-btn"
-                      onClick={() => void handleOpenFolder(file.relativePath)}
-                      title="Abrir carpeta"
-                    >
-                      <FolderOpen size={13} />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      </aside>
-
-      {inspectedBot && (
-        <MemoryModal bot={inspectedBot} onClose={() => setInspectSlug(null)} />
-      )}
-
-      {filePreview && (
-        <FilePreviewModal
-          fileName={filePreview.fileName}
-          relativePath={filePreview.relativePath}
-          content={filePreview.content}
-          onOpenFolder={() => void handleOpenFolder(filePreview.relativePath)}
-          onClose={() => setFilePreview(null)}
-        />
+          <WorkspaceDrawer
+            openTab={drawerTab}
+            mode={chatMode}
+            bot={selectedBot}
+            activeTeam={activeTeam}
+            allBots={displayedBots}
+            files={activeBotFiles}
+            onSwitchTab={(tab) => setDrawerTab(tab)}
+            onClose={() => setDrawerTab(null)}
+            onOpenFolder={(rel) => void handleOpenFolder(rel)}
+            onMemorySaved={handleMemorySaved}
+          />
+        </main>
       )}
 
       {showApiKeyModal && (
@@ -737,9 +397,25 @@ export function App() {
               prev.some((b) => b.slug === newBot.slug) ? prev : [...prev, newBot]
             );
             setSelectedSlug(newBot.slug);
-            setSidebarTab('direct');
+            setChatMode('direct');
+            setViewMode('chat');
           }}
           onClose={() => setShowCreateBotModal(false)}
+        />
+      )}
+
+      {showCreateTeamModal && (
+        <CreateTeamModal
+          bots={displayedBots}
+          onCreated={(newTeam) => {
+            setTeams((prev) =>
+              prev.some((t) => t.id === newTeam.id) ? prev : [...prev, newTeam]
+            );
+            setSelectedTeamId(newTeam.id);
+            setChatMode('team');
+            setViewMode('chat');
+          }}
+          onClose={() => setShowCreateTeamModal(false)}
         />
       )}
     </div>

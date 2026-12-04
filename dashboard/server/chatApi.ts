@@ -778,6 +778,114 @@ function contentTypeForExt(ext: string): string {
   }
 }
 
+export interface StoredTeamConfig {
+  id: string;
+  name: string;
+  memberSlugs: string[];
+  routingRule?: string;
+  isDefault?: boolean;
+  createdAt: string;
+}
+
+const DEFAULT_TEAM_ID = 'raul-jose';
+
+function slugifyTeamId(raw: string): string {
+  const clean = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  return clean || `equipo-${Date.now().toString(36)}`;
+}
+
+async function readBotDisplayName(botsDir: string, slug: string): Promise<string> {
+  try {
+    const md = await fs.readFile(path.join(botsDir, slug, 'AGENTS.md'), 'utf-8');
+    const match = md.match(/^#\s+(?:Bot:\s*)?(.+)$/m);
+    if (match?.[1]?.trim()) return match[1].trim();
+  } catch {
+    // Fallback al slug formateado
+  }
+  return slug
+    .split('-')
+    .filter(Boolean)
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+    .join(' ');
+}
+
+async function loadTeams(repoRoot: string): Promise<StoredTeamConfig[]> {
+  const teamsDir = path.join(repoRoot, 'teams');
+  const teamsFile = path.join(teamsDir, 'teams.json');
+  let customTeams: StoredTeamConfig[] = [];
+
+  try {
+    const parsed = JSON.parse(await fs.readFile(teamsFile, 'utf-8')) as {
+      teams?: StoredTeamConfig[];
+    };
+    if (Array.isArray(parsed.teams)) {
+      customTeams = parsed.teams.filter(
+        (t) =>
+          t &&
+          typeof t.id === 'string' &&
+          typeof t.name === 'string' &&
+          Array.isArray(t.memberSlugs) &&
+          t.memberSlugs.length >= 2
+      );
+    }
+  } catch {
+    customTeams = [];
+  }
+
+  const defaultTeam: StoredTeamConfig = {
+    id: DEFAULT_TEAM_ID,
+    name: 'Raúl + José',
+    memberSlugs: ['raul', 'jose'],
+    routingRule:
+      'Raúl arma el panel Excel de gastos y balance mensual; José analiza el sobrante y diseña la estrategia de inversión rumbo a 2027.',
+    isDefault: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  const hasDefault = customTeams.some((t) => t.id === DEFAULT_TEAM_ID);
+  return hasDefault ? customTeams : [defaultTeam, ...customTeams];
+}
+
+async function saveTeams(repoRoot: string, teams: StoredTeamConfig[]): Promise<void> {
+  const teamsDir = path.join(repoRoot, 'teams');
+  await fs.mkdir(teamsDir, { recursive: true });
+  await fs.writeFile(
+    path.join(teamsDir, 'teams.json'),
+    JSON.stringify({ teams }, null, 2),
+    'utf-8'
+  );
+}
+
+async function resolveTeamHistoryPath(
+  repoRoot: string,
+  botsDir: string,
+  teamId: string
+): Promise<string> {
+  const safeId = teamId.replace(/[^a-z0-9-_]/gi, '');
+  const teamPath = path.join(repoRoot, 'teams', safeId, 'chat_history.json');
+  if (safeId === DEFAULT_TEAM_ID) {
+    try {
+      await fs.access(teamPath);
+      return teamPath;
+    } catch {
+      const legacyPath = path.join(botsDir, 'team_chat_history.json');
+      try {
+        await fs.access(legacyPath);
+        return legacyPath;
+      } catch {
+        return teamPath;
+      }
+    }
+  }
+  return teamPath;
+}
+
 export async function handleChatApiRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -858,18 +966,94 @@ export async function handleChatApiRequest(
     return true;
   }
 
+  // 2c. GET / POST / DELETE /api/teams (Equipos dinámicos)
+  if (urlObj.pathname === '/api/teams' && req.method === 'GET') {
+    const teams = await loadTeams(repoRoot);
+    sendJson(res, 200, { teams });
+    return true;
+  }
+
+  if (urlObj.pathname === '/api/teams' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const rawMembers = Array.isArray(body.memberSlugs) ? body.memberSlugs : [];
+    const memberSlugs = Array.from(
+      new Set(
+        rawMembers
+          .filter((s): s is string => typeof s === 'string' && /^[a-z0-9-_]+$/i.test(s.trim()))
+          .map((s) => s.trim())
+      )
+    );
+    if (memberSlugs.length < 2) {
+      sendJson(res, 400, { error: 'Seleccioná al menos 2 bots para crear un equipo.' });
+      return true;
+    }
+
+    const memberNames = await Promise.all(
+      memberSlugs.map((slug) => readBotDisplayName(botsDir, slug))
+    );
+    const rawName = typeof body.name === 'string' ? body.name.trim() : '';
+    const name = rawName || memberNames.join(' + ');
+    const routingRule =
+      typeof body.routingRule === 'string' && body.routingRule.trim()
+        ? body.routingRule.trim()
+        : undefined;
+
+    const existingTeams = await loadTeams(repoRoot);
+    let teamId = slugifyTeamId(name);
+    let suffix = 2;
+    while (existingTeams.some((t) => t.id === teamId)) {
+      teamId = `${slugifyTeamId(name)}-${suffix}`;
+      suffix += 1;
+    }
+
+    const newTeam: StoredTeamConfig = {
+      id: teamId,
+      name,
+      memberSlugs,
+      ...(routingRule ? { routingRule } : {}),
+      createdAt: nowIso(),
+    };
+
+    const nextTeams = [...existingTeams, newTeam];
+    await saveTeams(repoRoot, nextTeams);
+    await fs.mkdir(path.join(repoRoot, 'teams', teamId), { recursive: true });
+
+    sendJson(res, 201, { ok: true, team: newTeam, teams: nextTeams });
+    return true;
+  }
+
+  if (urlObj.pathname.startsWith('/api/teams/') && req.method === 'DELETE') {
+    const teamId = decodeURIComponent(urlObj.pathname.replace('/api/teams/', '')).trim();
+    if (!/^[a-z0-9-_]+$/i.test(teamId) || teamId === DEFAULT_TEAM_ID) {
+      sendJson(res, 400, { error: 'No se puede eliminar este equipo.' });
+      return true;
+    }
+    const existingTeams = await loadTeams(repoRoot);
+    const nextTeams = existingTeams.filter((t) => t.id !== teamId);
+    await saveTeams(repoRoot, nextTeams);
+    const teamFolder = path.resolve(repoRoot, 'teams', teamId);
+    if (isInsideDir(path.join(repoRoot, 'teams'), teamFolder)) {
+      await fs.rm(teamFolder, { recursive: true, force: true }).catch(() => undefined);
+    }
+    sendJson(res, 200, { ok: true, teams: nextTeams });
+    return true;
+  }
+
   // 3. GET / DELETE /api/chat/history
   if (urlObj.pathname === '/api/chat/history') {
     const mode = urlObj.searchParams.get('mode');
+    const teamId = urlObj.searchParams.get('teamId') ?? '';
     const bot = urlObj.searchParams.get('bot') ?? '';
     let historyPath = '';
 
-    if (mode === 'team') {
-      historyPath = path.join(botsDir, 'team_chat_history.json');
+    if (teamId && /^[a-z0-9-_]+$/i.test(teamId)) {
+      historyPath = await resolveTeamHistoryPath(repoRoot, botsDir, teamId);
+    } else if (mode === 'team') {
+      historyPath = await resolveTeamHistoryPath(repoRoot, botsDir, DEFAULT_TEAM_ID);
     } else if (/^[a-z0-9-_]+$/i.test(bot)) {
       historyPath = path.join(botsDir, bot, 'chat_history.json');
     } else {
-      sendJson(res, 400, { error: 'Parámetro bot o mode=team requerido.' });
+      sendJson(res, 400, { error: 'Parámetro bot, teamId o mode=team requerido.' });
       return true;
     }
 
@@ -880,9 +1064,52 @@ export async function handleChatApiRequest(
     }
     if (req.method === 'DELETE') {
       await writeHistoryFile(historyPath, []);
-      sendJson(res, 200, { ok: true });
+      if (teamId === DEFAULT_TEAM_ID || mode === 'team') {
+        const legacyPath = path.join(botsDir, 'team_chat_history.json');
+        await writeHistoryFile(legacyPath, []).catch(() => undefined);
+      }
+      sendJson(res, 200, { ok: true, cleared: true });
       return true;
     }
+  }
+
+  // 3b. DELETE /api/chat/:botSlug (Borrado real de chat 1 a 1 en disco)
+  if (
+    urlObj.pathname.startsWith('/api/chat/') &&
+    urlObj.pathname !== '/api/chat/history' &&
+    urlObj.pathname !== '/api/chat/team' &&
+    req.method === 'DELETE'
+  ) {
+    const botSlug = decodeURIComponent(urlObj.pathname.replace('/api/chat/', '')).trim();
+    if (!/^[a-z0-9-_]+$/i.test(botSlug)) {
+      sendJson(res, 400, { error: 'Identificador de bot inválido.' });
+      return true;
+    }
+    const historyPath = path.resolve(botsDir, botSlug, 'chat_history.json');
+    if (!isInsideDir(botsDir, historyPath)) {
+      sendJson(res, 403, { error: 'Ruta fuera de bots/' });
+      return true;
+    }
+    await writeHistoryFile(historyPath, []);
+    sendJson(res, 200, { ok: true, cleared: true, botSlug });
+    return true;
+  }
+
+  // 3c. DELETE /api/team-chat/:teamId (Borrado real de chat de equipo en disco)
+  if (urlObj.pathname.startsWith('/api/team-chat/') && req.method === 'DELETE') {
+    const teamId = decodeURIComponent(urlObj.pathname.replace('/api/team-chat/', '')).trim();
+    if (!/^[a-z0-9-_]+$/i.test(teamId)) {
+      sendJson(res, 400, { error: 'Identificador de equipo inválido.' });
+      return true;
+    }
+    const historyPath = await resolveTeamHistoryPath(repoRoot, botsDir, teamId);
+    await writeHistoryFile(historyPath, []);
+    if (teamId === DEFAULT_TEAM_ID) {
+      const legacyPath = path.join(botsDir, 'team_chat_history.json');
+      await writeHistoryFile(legacyPath, []).catch(() => undefined);
+    }
+    sendJson(res, 200, { ok: true, cleared: true, teamId });
+    return true;
   }
 
   // 4. POST /api/chat (1 a 1)
@@ -946,22 +1173,28 @@ export async function handleChatApiRequest(
     return true;
   }
 
-  // 5. POST /api/chat/team (Modo Equipo: Raúl + José encadenado en vivo)
-  if (urlObj.pathname === '/api/chat/team' && req.method === 'POST') {
+  // 5. POST /api/team-chat y alias POST /api/chat/team (Equipos Dinámicos encadenados en vivo)
+  if (
+    (urlObj.pathname === '/api/team-chat' || urlObj.pathname === '/api/chat/team') &&
+    req.method === 'POST'
+  ) {
     const body = await readJsonBody(req);
     const message = typeof body.message === 'string' ? body.message.trim() : '';
+    const requestedTeamId =
+      typeof body.teamId === 'string' && /^[a-z0-9-_]+$/i.test(body.teamId.trim())
+        ? body.teamId.trim()
+        : DEFAULT_TEAM_ID;
+
     if (!message) {
       sendJson(res, 400, { error: 'message es obligatorio.' });
       return true;
     }
 
-    const historyPath = path.join(botsDir, 'team_chat_history.json');
+    const teams = await loadTeams(repoRoot);
+    const team = teams.find((t) => t.id === requestedTeamId) ?? teams[0];
+    const memberSlugs = team?.memberSlugs?.length ? team.memberSlugs : ['raul', 'jose'];
+    const historyPath = await resolveTeamHistoryPath(repoRoot, botsDir, team?.id ?? DEFAULT_TEAM_ID);
     const existingHistory = await readHistoryFile(historyPath);
-
-    const mentionsRaul = /@?ra[uú]l/i.test(message);
-    const mentionsJose = /@?jos[eé]/i.test(message);
-    const onlyRaul = mentionsRaul && !mentionsJose && !/invert|cartera|2027|cedear|mep|lecap/i.test(message);
-    const onlyJose = mentionsJose && !mentionsRaul && !/excel|sueldo|gasto|planilla/i.test(message);
 
     const userEntry: StoredChatMessage = {
       id: `team-${Date.now()}-u`,
@@ -971,70 +1204,147 @@ export async function handleChatApiRequest(
     };
 
     const newBotEntries: StoredChatMessage[] = [];
+    const isClassicRaulJose =
+      team?.id === DEFAULT_TEAM_ID &&
+      memberSlugs.length === 2 &&
+      memberSlugs.includes('raul') &&
+      memberSlugs.includes('jose');
 
-    if (!onlyJose) {
-      await appendPipelineEvent(botsDir, {
-        type: 'message',
-        from: 'usuario',
-        to: 'raul',
-        text: message.length > 120 ? `${message.slice(0, 118)}…` : message,
-      });
+    if (isClassicRaulJose) {
+      const mentionsRaul = /@?ra[uú]l/i.test(message);
+      const mentionsJose = /@?jos[eé]/i.test(message);
+      const onlyRaul =
+        mentionsRaul && !mentionsJose && !/invert|cartera|2027|cedear|mep|lecap/i.test(message);
+      const onlyJose =
+        mentionsJose && !mentionsRaul && !/excel|sueldo|gasto|planilla/i.test(message);
 
-      const raulResult = await runBotTurn({
-        repoRoot,
-        botsDir,
-        botSlug: 'raul',
-        userMessage: onlyRaul
-          ? message
-          : `${message}\n\n[Nota de coordinación: si generás el Excel con generar_excel_gastos, pasá notify_to="jose" para transferírselo en vivo a José.]`,
-        history: existingHistory,
-        defaultNotifyTo: onlyRaul ? undefined : 'jose',
-        req,
-      });
+      if (!onlyJose) {
+        await appendPipelineEvent(botsDir, {
+          type: 'message',
+          from: 'usuario',
+          to: 'raul',
+          text: message.length > 120 ? `${message.slice(0, 118)}…` : message,
+        });
 
-      newBotEntries.push({
-        id: `team-${Date.now()}-raul`,
-        role: 'assistant',
-        botSlug: 'raul',
-        botName: raulResult.botName,
-        modelUsed: raulResult.usedModel,
-        text: raulResult.reply,
-        attachments: raulResult.attachments,
-        toolsUsed: raulResult.toolsUsed,
-        timestamp: nowIso(),
-      });
-    }
+        const raulResult = await runBotTurn({
+          repoRoot,
+          botsDir,
+          botSlug: 'raul',
+          userMessage: onlyRaul
+            ? message
+            : `${message}\n\n[Nota de coordinación: si generás el Excel con generar_excel_gastos, pasá notify_to="jose" para transferírselo en vivo a José.]`,
+          history: existingHistory,
+          defaultNotifyTo: onlyRaul ? undefined : 'jose',
+          req,
+        });
 
-    if (!onlyRaul) {
-      const raulContext =
-        newBotEntries.length > 0
-          ? `\n\n[Raúl acaba de responder al usuario:\n${newBotEntries[0].text}\nAhora te toca a vos, José: llamá a leer_balance_raul para tomar los números exactos del sobrante mensual, armá las 3 carteras rumbo a 2027 y guardá el informe con guardar_plan_inversion.]`
-          : '\n\n[Llamá a leer_balance_raul si necesitás el último balance guardado.]';
+        newBotEntries.push({
+          id: `team-${Date.now()}-raul`,
+          role: 'assistant',
+          botSlug: 'raul',
+          botName: raulResult.botName,
+          modelUsed: raulResult.usedModel,
+          text: raulResult.reply,
+          attachments: raulResult.attachments,
+          toolsUsed: raulResult.toolsUsed,
+          timestamp: nowIso(),
+        });
+      }
 
-      const joseResult = await runBotTurn({
-        repoRoot,
-        botsDir,
-        botSlug: 'jose',
-        userMessage: `${message}${raulContext}`,
-        history: [...existingHistory, ...newBotEntries],
-        req,
-      });
+      if (!onlyRaul) {
+        const raulContext =
+          newBotEntries.length > 0
+            ? `\n\n[Raúl acaba de responder al usuario:\n${newBotEntries[0].text}\nAhora te toca a vos, José: llamá a leer_balance_raul para tomar los números exactos del sobrante mensual, armá las 3 carteras rumbo a 2027 y guardá el informe con guardar_plan_inversion.]`
+            : '\n\n[Llamá a leer_balance_raul si necesitás el último balance guardado.]';
 
-      newBotEntries.push({
-        id: `team-${Date.now()}-jose`,
-        role: 'assistant',
-        botSlug: 'jose',
-        botName: joseResult.botName,
-        modelUsed: joseResult.usedModel,
-        text: joseResult.reply,
-        attachments: joseResult.attachments,
-        toolsUsed: joseResult.toolsUsed,
-        timestamp: nowIso(),
-      });
+        const joseResult = await runBotTurn({
+          repoRoot,
+          botsDir,
+          botSlug: 'jose',
+          userMessage: `${message}${raulContext}`,
+          history: [...existingHistory, ...newBotEntries],
+          req,
+        });
+
+        newBotEntries.push({
+          id: `team-${Date.now()}-jose`,
+          role: 'assistant',
+          botSlug: 'jose',
+          botName: joseResult.botName,
+          modelUsed: joseResult.usedModel,
+          text: joseResult.reply,
+          attachments: joseResult.attachments,
+          toolsUsed: joseResult.toolsUsed,
+          timestamp: nowIso(),
+        });
+      }
+    } else {
+      // Orquestación encadenada para cualquier equipo dinámico de 2 o más bots
+      const memberMeta = await Promise.all(
+        memberSlugs.map(async (slug) => ({
+          slug,
+          name: await readBotDisplayName(botsDir, slug),
+        }))
+      );
+      const rosterText = memberMeta.map((m) => `${m.name} (@${m.slug})`).join(', ');
+      const routingNote = team?.routingRule
+        ? `\nRegla de reparto del equipo: ${team.routingRule}`
+        : '';
+
+      for (let i = 0; i < memberMeta.length; i += 1) {
+        const member = memberMeta[i];
+        const prevActor = i === 0 ? 'usuario' : memberMeta[i - 1].slug;
+        const nextMember = memberMeta[i + 1];
+
+        await appendPipelineEvent(botsDir, {
+          type: 'message',
+          from: prevActor,
+          to: member.slug,
+          text:
+            i === 0
+              ? message.length > 120
+                ? `${message.slice(0, 118)}…`
+                : message
+              : `Contexto transferido en equipo "${team.name}" para continuar la tarea.`,
+        });
+
+        const priorContributions =
+          newBotEntries.length > 0
+            ? `\n\n[Aportes previos de tus compañeros de equipo en este mismo turno:\n${newBotEntries
+                .map((e) => `--- ${e.botName ?? e.botSlug} ---\n${e.text}`)
+                .join('\n\n')}\n]`
+            : '';
+
+        const handoffInstruction = nextMember
+          ? `\nEstás trabajando en el equipo "${team.name}" junto a: ${rosterText}.${routingNote}\nEnfocate en tu parte de la especialidad y dejá contexto claro para que ${nextMember.name} continúe a continuación.`
+          : `\nEstás trabajando en el equipo "${team.name}" junto a: ${rosterText}.${routingNote}\nIntegrá tu aporte con lo que respondieron tus compañeros arriba sin repetir lo que ya dijeron, entregando valor concreto desde tu especialidad.`;
+
+        const turnResult = await runBotTurn({
+          repoRoot,
+          botsDir,
+          botSlug: member.slug,
+          userMessage: `${message}${priorContributions}\n${handoffInstruction}`,
+          history: [...existingHistory, ...newBotEntries],
+          defaultNotifyTo: nextMember?.slug,
+          req,
+        });
+
+        newBotEntries.push({
+          id: `team-${Date.now()}-${member.slug}-${i}`,
+          role: 'assistant',
+          botSlug: member.slug,
+          botName: turnResult.botName,
+          modelUsed: turnResult.usedModel,
+          text: turnResult.reply,
+          attachments: turnResult.attachments,
+          toolsUsed: turnResult.toolsUsed,
+          timestamp: nowIso(),
+        });
+      }
     }
 
     await writeHistoryFile(historyPath, [...existingHistory, userEntry, ...newBotEntries]);
-    sendJson(res, 200, { messages: newBotEntries });
+    sendJson(res, 200, { messages: newBotEntries, teamId: team?.id ?? DEFAULT_TEAM_ID });
     return true;
   }
 

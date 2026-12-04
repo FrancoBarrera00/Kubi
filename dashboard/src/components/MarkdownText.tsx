@@ -1,8 +1,44 @@
 import React from 'react';
 
-function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
+/**
+ * Limpia enlaces crudos o Markdown redundantes a `/api/files/...` cuando el mensaje
+ * ya muestra abajo la tarjeta visual limpia de descarga del archivo adjunto.
+ */
+function sanitizeRedundantFileLinks(raw: string): string {
+  const cleanedLines = raw
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => {
+      // Si toda la línea (o ítem de lista) es solo un link de descarga a /api/files/..., omitirla
+      if (
+        /^\s*(?:[-*•]\s*)?(?:👉\s*|📥\s*|📄\s*|📊\s*)?\[[^\]]+\]\(\s*\/api\/files\/[^)]+\)\s*[.!]?\s*$/i.test(
+          line
+        )
+      ) {
+        return '';
+      }
+      // Si un link [Texto](/api/files/...) está en medio de una oración, reemplazar por el nombre en código o texto limpio
+      return line
+        .replace(/\[([^\]]+)\]\(\s*\/api\/files\/([^)]+)\)/gi, (_m, label: string, rel: string) => {
+          const decodedFile = decodeURIComponent(rel.split('/').pop() ?? '').trim();
+          if (/descargar|bajar|link|aquí|aca|acá/i.test(label) && decodedFile) {
+            return `\`${decodedFile}\``;
+          }
+          return label;
+        })
+        .replace(/(^|\s)\/api\/files\/[^\s)]+/gi, '$1');
+    });
+
+  return cleanedLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function renderInline(
+  text: string,
+  keyPrefix: string,
+  suppressFileLinks: boolean
+): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  const regex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+  const regex = /(\[[^\]]+\]\((?:https?:\/\/|\/api\/files\/)[^)]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -12,7 +48,32 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       nodes.push(text.slice(lastIndex, match.index));
     }
     const token = match[0];
-    if (token.startsWith('`') && token.endsWith('`')) {
+    if (token.startsWith('[')) {
+      const closeBracket = token.indexOf('](');
+      const label = token.slice(1, closeBracket);
+      const href = token.slice(closeBracket + 2, -1).trim();
+      const isFileHref = href.startsWith('/api/files/');
+      const isSafeHref = isFileHref || /^https?:\/\//i.test(href);
+
+      if (isFileHref && suppressFileLinks) {
+        nodes.push(label);
+      } else if (isSafeHref) {
+        nodes.push(
+          <a
+            key={`${keyPrefix}-a-${idx}`}
+            href={href}
+            className="md-link"
+            {...(isFileHref
+              ? { download: '' }
+              : { target: '_blank', rel: 'noreferrer' })}
+          >
+            {label}
+          </a>
+        );
+      } else {
+        nodes.push(token);
+      }
+    } else if (token.startsWith('`') && token.endsWith('`')) {
       nodes.push(
         <code key={`${keyPrefix}-c-${idx}`} className="md-inline-code">
           {token.slice(1, -1)}
@@ -50,8 +111,17 @@ function isTableSeparator(line: string): boolean {
   return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
 }
 
-export function MarkdownText({ text }: { text: string }) {
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
+export function MarkdownText({
+  text,
+  suppressFileLinks = false,
+}: {
+  text: string;
+  suppressFileLinks?: boolean;
+}) {
+  const source = suppressFileLinks ? sanitizeRedundantFileLinks(text) : text.replace(/\r\n/g, '\n');
+  if (!source) return null;
+
+  const lines = source.split('\n');
   const blocks: React.ReactNode[] = [];
   let i = 0;
 
@@ -59,14 +129,13 @@ export function MarkdownText({ text }: { text: string }) {
     const line = lines[i];
     const trimmed = line.trim();
 
-    // Empty line
     if (!trimmed) {
       i += 1;
       continue;
     }
 
-    // Fenced code block
     if (trimmed.startsWith('```')) {
+      const lang = trimmed.slice(3).trim();
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length && !lines[i].trim().startsWith('```')) {
@@ -75,14 +144,16 @@ export function MarkdownText({ text }: { text: string }) {
       }
       if (i < lines.length) i += 1;
       blocks.push(
-        <pre key={`code-${i}`} className="md-code-block">
-          <code>{codeLines.join('\n')}</code>
-        </pre>
+        <div key={`code-${i}`} className="md-code-wrap">
+          {lang && <div className="md-code-lang">{lang}</div>}
+          <pre className="md-code-block">
+            <code>{codeLines.join('\n')}</code>
+          </pre>
+        </div>
       );
       continue;
     }
 
-    // Markdown table
     if (
       trimmed.includes('|') &&
       i + 1 < lines.length &&
@@ -101,7 +172,7 @@ export function MarkdownText({ text }: { text: string }) {
             <thead>
               <tr>
                 {headers.map((h, hIdx) => (
-                  <th key={hIdx}>{renderInline(h, `th-${i}-${hIdx}`)}</th>
+                  <th key={hIdx}>{renderInline(h, `th-${i}-${hIdx}`, suppressFileLinks)}</th>
                 ))}
               </tr>
             </thead>
@@ -109,7 +180,9 @@ export function MarkdownText({ text }: { text: string }) {
               {rows.map((row, rIdx) => (
                 <tr key={rIdx}>
                   {headers.map((_, cIdx) => (
-                    <td key={cIdx}>{renderInline(row[cIdx] ?? '', `td-${i}-${rIdx}-${cIdx}`)}</td>
+                    <td key={cIdx}>
+                      {renderInline(row[cIdx] ?? '', `td-${i}-${rIdx}-${cIdx}`, suppressFileLinks)}
+                    </td>
                   ))}
                 </tr>
               ))}
@@ -120,21 +193,19 @@ export function MarkdownText({ text }: { text: string }) {
       continue;
     }
 
-    // Headings
     const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
       const content = headingMatch[2];
       blocks.push(
         <div key={`h-${i}`} className={`md-heading md-h${level}`}>
-          {renderInline(content, `h-${i}`)}
+          {renderInline(content, `h-${i}`, suppressFileLinks)}
         </div>
       );
       i += 1;
       continue;
     }
 
-    // Unordered list
     if (/^[-*•]\s+/.test(trimmed)) {
       const items: string[] = [];
       while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
@@ -144,14 +215,13 @@ export function MarkdownText({ text }: { text: string }) {
       blocks.push(
         <ul key={`ul-${i}`} className="md-list">
           {items.map((item, idx) => (
-            <li key={idx}>{renderInline(item, `ul-${i}-${idx}`)}</li>
+            <li key={idx}>{renderInline(item, `ul-${i}-${idx}`, suppressFileLinks)}</li>
           ))}
         </ul>
       );
       continue;
     }
 
-    // Ordered list
     if (/^\d+\.\s+/.test(trimmed)) {
       const items: string[] = [];
       while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
@@ -161,14 +231,13 @@ export function MarkdownText({ text }: { text: string }) {
       blocks.push(
         <ol key={`ol-${i}`} className="md-list md-ol">
           {items.map((item, idx) => (
-            <li key={idx}>{renderInline(item, `ol-${i}-${idx}`)}</li>
+            <li key={idx}>{renderInline(item, `ol-${i}-${idx}`, suppressFileLinks)}</li>
           ))}
         </ol>
       );
       continue;
     }
 
-    // Regular paragraph (group consecutive plain lines)
     const paraLines: string[] = [];
     while (
       i < lines.length &&
@@ -187,7 +256,7 @@ export function MarkdownText({ text }: { text: string }) {
         {paraLines.map((pLine, pIdx) => (
           <React.Fragment key={pIdx}>
             {pIdx > 0 && <br />}
-            {renderInline(pLine, `p-${i}-${pIdx}`)}
+            {renderInline(pLine, `p-${i}-${pIdx}`, suppressFileLinks)}
           </React.Fragment>
         ))}
       </p>

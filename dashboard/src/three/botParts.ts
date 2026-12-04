@@ -402,6 +402,167 @@ export function buildToyBody(
       break;
     }
 
+    case 'softCloud': {
+      // Nube Suave: cuerpo esponjoso multi-lóbulo con base mullida
+      const core = new THREE.Mesh(
+        new THREE.SphereGeometry(0.56, 28, 24),
+        palette.primaryVinyl
+      );
+      core.scale.set(1.18, 0.9, 0.92);
+      core.position.set(0, -0.02, 0);
+      group.add(core);
+
+      const puffSpecs: Array<[number, number, number, number]> = [
+        [-0.42, 0.16, -0.02, 0.34],
+        [0.42, 0.16, -0.02, 0.34],
+        [0, 0.36, -0.04, 0.38],
+        [-0.36, -0.26, 0.04, 0.3],
+        [0.36, -0.26, 0.04, 0.3],
+      ];
+      for (const [x, y, z, r] of puffSpecs) {
+        const puff = new THREE.Mesh(
+          new THREE.SphereGeometry(r, 22, 18),
+          palette.primaryVinyl
+        );
+        puff.position.set(x, y, z);
+        group.add(puff);
+      }
+
+      const lowerMist = new THREE.Mesh(
+        new THREE.SphereGeometry(0.42, 20, 16),
+        palette.secondaryVinyl
+      );
+      lowerMist.scale.set(1.3, 0.45, 0.72);
+      lowerMist.position.set(0, -0.44, 0.06);
+      group.add(lowerMist);
+
+      faceY = 0.04;
+      faceZ = 0.54;
+      headTopY = 0.76;
+      break;
+    }
+
+    case 'cuteGhost': {
+      // Fantasmita: domo suave con faldón ondulado flotante y manitos tiernas
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.58, 30, 22, 0, Math.PI * 2, 0, Math.PI * 0.55),
+        palette.primaryVinyl
+      );
+      dome.position.set(0, 0.16, 0);
+      group.add(dome);
+
+      const skirt = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.575, 0.62, 0.72, 32, 1, false),
+        palette.primaryVinyl
+      );
+      skirt.position.set(0, -0.18, 0);
+      group.add(skirt);
+
+      // Onditas suaves en la base
+      for (let i = 0; i < 6; i += 1) {
+        const angle = (i / 6) * Math.PI * 2;
+        const lobe = new THREE.Mesh(
+          new THREE.SphereGeometry(0.18, 16, 14),
+          i % 2 === 0 ? palette.primaryVinyl : palette.secondaryVinyl
+        );
+        lobe.position.set(Math.cos(angle) * 0.42, -0.54, Math.sin(angle) * 0.42);
+        group.add(lobe);
+      }
+
+      const stubGeo = new THREE.CapsuleGeometry(0.085, 0.12, 8, 14);
+      leftHand = new THREE.Mesh(stubGeo, palette.primaryVinyl);
+      leftHand.position.set(-0.66, -0.06, 0.18);
+      leftHand.rotation.z = 0.42;
+      rightHand = new THREE.Mesh(stubGeo, palette.primaryVinyl);
+      rightHand.position.set(0.66, -0.06, 0.18);
+      rightHand.rotation.z = -0.42;
+      group.add(leftHand, rightHand);
+
+      faceY = 0.12;
+      faceZ = 0.58;
+      headTopY = 0.76;
+      break;
+    }
+
+    case 'roundedDiamond': {
+      // Diamante Redondeado: gema facetada suave con cintura metálica
+      const gem = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.74, 2),
+        palette.primaryVinyl
+      );
+      gem.scale.set(0.95, 1.12, 0.85);
+      group.add(gem);
+
+      const facetBand = new THREE.Mesh(
+        new THREE.TorusGeometry(0.6, 0.048, 14, 36),
+        palette.secondaryVinyl
+      );
+      facetBand.rotation.x = Math.PI / 2;
+      facetBand.scale.set(1.04, 0.9, 1);
+      facetBand.position.set(0, -0.18, 0);
+      group.add(facetBand);
+
+      const shardGeo = new THREE.OctahedronGeometry(0.11, 1);
+      leftHand = new THREE.Mesh(shardGeo, palette.accentMetal);
+      leftHand.position.set(-0.82, -0.05, 0.12);
+      rightHand = new THREE.Mesh(shardGeo, palette.accentMetal);
+      rightHand.position.set(0.82, -0.05, 0.12);
+      group.add(leftHand, rightHand);
+
+      faceY = 0.1;
+      faceZ = 0.58;
+      headTopY = 0.84;
+      break;
+    }
+
+    case 'retroRobot': {
+      // Robot Retro: cabeza CRT biselada + orejeras metálicas + torso compacto
+      const crtShape = createRoundedRectShape(1.12, 0.86, 0.22);
+      const crtGeo = new THREE.ExtrudeGeometry(crtShape, {
+        depth: 0.44,
+        bevelEnabled: true,
+        bevelSegments: 10,
+        steps: 1,
+        bevelSize: 0.14,
+        bevelThickness: 0.16,
+        curveSegments: 20,
+      });
+      crtGeo.center();
+      const headMesh = new THREE.Mesh(crtGeo, palette.primaryVinyl);
+      headMesh.position.set(0, 0.14, 0);
+      group.add(headMesh);
+
+      // Cuerpo retro compacto debajo
+      const torso = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.42, 0.48, 0.34, 24),
+        palette.secondaryVinyl
+      );
+      torso.position.set(0, -0.52, 0);
+      group.add(torso);
+
+      // Orejeras / diales laterales metálicos
+      const dialGeo = new THREE.CylinderGeometry(0.15, 0.15, 0.1, 20);
+      dialGeo.rotateZ(Math.PI / 2);
+      const dialL = new THREE.Mesh(dialGeo, palette.satinMetal);
+      dialL.position.set(-0.74, 0.14, 0);
+      const dialR = new THREE.Mesh(dialGeo, palette.satinMetal);
+      dialR.position.set(0.74, 0.14, 0);
+      group.add(dialL, dialR);
+
+      // Manitos mecánicas redondeadas
+      const clawGeo = new THREE.SphereGeometry(0.1, 14, 14);
+      leftHand = new THREE.Mesh(clawGeo, palette.satinMetal);
+      leftHand.position.set(-0.68, -0.44, 0.14);
+      rightHand = new THREE.Mesh(clawGeo, palette.satinMetal);
+      rightHand.position.set(0.68, -0.44, 0.14);
+      group.add(leftHand, rightHand);
+
+      faceY = 0.14;
+      faceZ = 0.4;
+      headTopY = 0.72;
+      break;
+    }
+
     case 'bentoFolder':
     default: {
       // Organizador de Descargas: cajita bento / carpeta redondeada rosa cuarzo + base crema-grisácea
@@ -800,6 +961,80 @@ export function buildToyFace(
 
       monocleGroup.add(outerRing, sideLug, scannerLens, reticleGroup);
       group.add(monocleGroup);
+      break;
+    }
+
+    case 'minimalDots': {
+      // Minimalista | | : dos ojos cápsula limpios verticales
+      const pillGeo = new THREE.CapsuleGeometry(0.044, 0.14, 8, 16);
+      pillGeo.scale(1, 1, 0.52);
+
+      const leftEye = new THREE.Mesh(pillGeo, palette.eyeDark);
+      leftEye.position.set(-0.185, 0.02, 0.028);
+      const rightEye = new THREE.Mesh(pillGeo, palette.eyeDark);
+      rightEye.position.set(0.185, 0.02, 0.028);
+
+      pupilsGroup.add(leftEye, rightEye);
+      blinkTargets.push(leftEye, rightEye);
+      break;
+    }
+
+    case 'chillRelaxed': {
+      // Chill / relajados: ojos semi-entrecerrados con párpados suaves y media sonrisa
+      const eyeGeo = new THREE.SphereGeometry(0.082, 18, 16);
+      eyeGeo.scale(1.05, 0.85, 0.5);
+
+      const leftEye = new THREE.Mesh(eyeGeo, palette.eyeDark);
+      leftEye.position.set(-0.195, -0.01, 0.022);
+      const rightEye = new THREE.Mesh(eyeGeo, palette.eyeDark);
+      rightEye.position.set(0.195, -0.01, 0.022);
+
+      const lidGeo = new THREE.BoxGeometry(0.2, 0.068, 0.05);
+      leftBrow = new THREE.Mesh(lidGeo, palette.secondaryVinyl);
+      leftBrow.position.set(-0.195, 0.055, 0.045);
+      rightBrow = new THREE.Mesh(lidGeo, palette.secondaryVinyl);
+      rightBrow.position.set(0.195, 0.055, 0.045);
+
+      const smirk = new THREE.Mesh(
+        new THREE.TorusGeometry(0.06, 0.014, 8, 18, Math.PI * 0.7),
+        palette.eyeDark
+      );
+      smirk.rotation.z = Math.PI + 0.32;
+      smirk.position.set(0.02, -0.11, 0.035);
+
+      pupilsGroup.add(leftEye, rightEye);
+      blinkTargets.push(leftEye, rightEye);
+      group.add(leftBrow, rightBrow, smirk);
+      break;
+    }
+
+    case 'happyArcs': {
+      // Felices ^ ^ : arcos sonrientes + rubor cálido sutil
+      const arcGeo = new THREE.TorusGeometry(0.09, 0.024, 10, 24, Math.PI * 0.86);
+      const arcL = new THREE.Mesh(arcGeo, palette.eyeDark);
+      arcL.rotation.z = Math.PI * 0.07;
+      arcL.position.set(-0.195, -0.02, 0.032);
+      const arcR = arcL.clone();
+      arcR.position.set(0.195, -0.02, 0.032);
+
+      pupilsGroup.add(arcL, arcR);
+      blinkTargets.push(arcL, arcR);
+
+      const blushMat = createVinylMaterial('#FB7185', { roughness: 0.72, clearcoat: 0 });
+      const blushGeo = new THREE.SphereGeometry(0.062, 12, 10);
+      blushGeo.scale(1.3, 0.65, 0.25);
+      const blushL = new THREE.Mesh(blushGeo, blushMat);
+      blushL.position.set(-0.31, -0.1, 0.02);
+      const blushR = new THREE.Mesh(blushGeo, blushMat);
+      blushR.position.set(0.31, -0.1, 0.02);
+
+      const smile = new THREE.Mesh(
+        new THREE.TorusGeometry(0.055, 0.015, 8, 20, Math.PI * 0.85),
+        palette.eyeDark
+      );
+      smile.rotation.z = Math.PI + Math.PI * 0.075;
+      smile.position.set(0, -0.1, 0.035);
+      group.add(blushL, blushR, smile);
       break;
     }
 

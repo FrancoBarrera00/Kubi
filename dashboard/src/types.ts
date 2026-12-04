@@ -16,7 +16,11 @@ export type ToyBodyType =
   | 'androidChubby'
   | 'flameDrop'
   | 'hoodedSphere'
-  | 'bentoFolder';
+  | 'bentoFolder'
+  | 'softCloud'
+  | 'cuteGhost'
+  | 'roundedDiamond'
+  | 'retroRobot';
 
 export type ToyFaceStyle =
   | 'architectSpecs'
@@ -24,7 +28,10 @@ export type ToyFaceStyle =
   | 'ledVisor'
   | 'sparkleBlush'
   | 'scannerMonocle'
-  | 'curiousBento';
+  | 'curiousBento'
+  | 'minimalDots'
+  | 'chillRelaxed'
+  | 'happyArcs';
 
 export type ToyHeadAccessory =
   | 'techVisorBadge'
@@ -114,6 +121,15 @@ export interface ChatMessage {
   attachments?: ChatAttachment[];
   toolsUsed?: string[];
   timestamp: string;
+}
+
+export interface TeamConfig {
+  id: string;
+  name: string;
+  memberSlugs: string[];
+  routingRule?: string;
+  isDefault?: boolean;
+  createdAt: string;
 }
 
 export interface BotsApiResponse {

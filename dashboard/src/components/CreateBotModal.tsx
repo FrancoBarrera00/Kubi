@@ -1,10 +1,12 @@
-import { useState } from 'react';
-import { Bot, Sparkles, X, Loader2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Sparkles, X, Loader2 } from 'lucide-react';
 import type {
   BotInfo,
   ToyBodyType,
+  ToyFaceStyle,
   ToyHeadAccessory,
 } from '../types';
+import { BotAvatar } from './BotAvatar';
 
 interface CreateBotModalProps {
   onCreated: (bot: BotInfo) => void;
@@ -25,11 +27,28 @@ const VIBRANT_COLORS = [
 const BODY_OPTIONS: Array<{ value: '' | ToyBodyType; label: string }> = [
   { value: '', label: 'Automático (silueta única)' },
   { value: 'organicCube', label: 'Cubo Orgánico' },
-  { value: 'owlCapsule', label: 'Cápsula Búho' },
+  { value: 'owlCapsule', label: 'Búho-Cápsula' },
   { value: 'androidChubby', label: 'Androide Porcelana' },
   { value: 'flameDrop', label: 'Gota Creativa' },
   { value: 'hoodedSphere', label: 'Esfera Encapuchada' },
   { value: 'bentoFolder', label: 'Cajita Bento' },
+  { value: 'softCloud', label: 'Nube Suave' },
+  { value: 'cuteGhost', label: 'Fantasmita' },
+  { value: 'roundedDiamond', label: 'Diamante Redondeado' },
+  { value: 'retroRobot', label: 'Robot Retro' },
+];
+
+const FACE_OPTIONS: Array<{ value: '' | ToyFaceStyle; label: string }> = [
+  { value: '', label: 'Automático (expresión única)' },
+  { value: 'minimalDots', label: 'Minimalista | |' },
+  { value: 'sparkleBlush', label: 'Brillantes Expresivos' },
+  { value: 'ledVisor', label: 'Visor LED' },
+  { value: 'owlAnalytical', label: 'Analíticos con Cejas' },
+  { value: 'chillRelaxed', label: 'Chill / Relajados' },
+  { value: 'scannerMonocle', label: 'Monóculo Escáner' },
+  { value: 'happyArcs', label: 'Felices ^ ^' },
+  { value: 'architectSpecs', label: 'Anteojos Arquitecto' },
+  { value: 'curiousBento', label: 'Curiosos Prolijos' },
 ];
 
 const ACCESSORY_OPTIONS: Array<{ value: '' | ToyHeadAccessory; label: string }> = [
@@ -50,9 +69,32 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
   );
   const [color, setColor] = useState('#06B6D4');
   const [bodyType, setBodyType] = useState<'' | ToyBodyType>('');
+  const [faceStyle, setFaceStyle] = useState<'' | ToyFaceStyle>('');
   const [headAccessory, setHeadAccessory] = useState<'' | ToyHeadAccessory>('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const pendingColorRef = useRef<string | null>(null);
+  const colorRafRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (colorRafRef.current) {
+        window.cancelAnimationFrame(colorRafRef.current);
+      }
+    };
+  }, []);
+
+  const handleColorInputChange = (nextHex: string) => {
+    pendingColorRef.current = nextHex.toUpperCase();
+    if (colorRafRef.current) return;
+    colorRafRef.current = window.requestAnimationFrame(() => {
+      colorRafRef.current = 0;
+      if (pendingColorRef.current) {
+        setColor(pendingColorRef.current);
+      }
+    });
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,6 +115,7 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
           personality: personality.trim(),
           color,
           ...(bodyType ? { bodyType } : {}),
+          ...(faceStyle ? { faceStyle } : {}),
           ...(headAccessory ? { headAccessory } : {}),
         }),
       });
@@ -94,20 +137,21 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
       <div className="modal-panel modal-panel-md" onClick={(e) => e.stopPropagation()}>
         <header className="modal-header">
           <div className="modal-title-group">
-            <span
-              className="create-bot-icon-badge"
-              style={{
-                background: `${color}22`,
-                borderColor: `${color}66`,
-                color,
-              }}
-            >
-              <Bot size={18} />
-            </span>
+            <BotAvatar
+              slug={name.trim() || 'nuevo-bot'}
+              name={name.trim() || 'Nuevo Bot'}
+              color={color}
+              bodyType={bodyType || undefined}
+              faceStyle={faceStyle || undefined}
+              headAccessory={headAccessory || undefined}
+              size={50}
+              animated
+              fastPreview
+            />
             <div>
               <h2>Crear Bot Nuevo</h2>
               <p className="modal-slug">
-                Genera su carpeta, AGENTS.md especializado y Designer Toy 3D único
+                Vista previa en vivo · Genera carpeta, AGENTS.md y Designer Toy 3D
               </p>
             </div>
           </div>
@@ -170,14 +214,14 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
                 <input
                   type="color"
                   value={color}
-                  onChange={(e) => setColor(e.target.value.toUpperCase())}
+                  onChange={(e) => handleColorInputChange(e.target.value)}
                 />
                 <span>{color}</span>
               </label>
             </div>
           </div>
 
-          <div className="visual-style-grid">
+          <div className="visual-style-grid visual-style-grid-3">
             <label className="field-group">
               <span>Silueta 3D</span>
               <select
@@ -185,6 +229,20 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
                 onChange={(e) => setBodyType(e.target.value as '' | ToyBodyType)}
               >
                 {BODY_OPTIONS.map((opt) => (
+                  <option key={opt.label} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="field-group">
+              <span>Estilo de Cara / Ojos</span>
+              <select
+                value={faceStyle}
+                onChange={(e) => setFaceStyle(e.target.value as '' | ToyFaceStyle)}
+              >
+                {FACE_OPTIONS.map((opt) => (
                   <option key={opt.label} value={opt.value}>
                     {opt.label}
                   </option>

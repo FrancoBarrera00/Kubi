@@ -1,5 +1,6 @@
 import { X, Brain, FolderOpen, Clock, Wrench } from 'lucide-react';
 import { STATE_META, type BotInfo } from '../types';
+import { BotAvatar } from './BotAvatar';
 
 interface MemoryModalProps {
   bot: BotInfo;
@@ -25,13 +26,7 @@ export function MemoryModal({ bot, onClose }: MemoryModalProps) {
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
         <header className="modal-header">
           <div className="modal-title-group">
-            <span
-              className="color-orb"
-              style={{
-                background: bot.status.color,
-                boxShadow: `0 0 18px ${bot.status.color}`,
-              }}
-            />
+            <BotAvatar bot={bot} size={40} showStatusDot />
             <div>
               <h2>{bot.name}</h2>
               <p className="modal-slug">bots/{bot.slug}/</p>
