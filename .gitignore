@@ -1,0 +1,35 @@
+# Secretos y credenciales
+.env
+.env.*
+!.env.example
+credentials.json
+token.json
+*.pem
+*.key
+
+# Entornos virtuales y caché de Python
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Archivos personales generados dentro del workspace de cada bot
+bots/*/workspace/*
+!bots/*/workspace/.gitkeep
+
+# Manifiestos locales de deshacer del organizador de carpetas
+.organizador_undo.json
+
+# Archivos del sistema operativo y editores
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
