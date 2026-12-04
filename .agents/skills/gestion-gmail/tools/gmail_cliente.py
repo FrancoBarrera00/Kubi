@@ -5,17 +5,28 @@ Soporta:
 - list-unread: lista correos sin leer.
 - create-draft: crea borradores seguros sin enviarlos.
 - send-draft / send: envían únicamente si se pasa --confirm explícitamente.
+- --bot <slug>: reporta el estado en tiempo real a bots/<slug>/status.json.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+from datetime import datetime
 from email.message import EmailMessage
+import json
 import os
 from pathlib import Path
 import sys
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+DEFAULT_BOT_COLORS: Dict[str, str] = {
+    "asistente-personal": "#38BDF8",
+    "investigador-grokar": "#A855F7",
+    "creador-contenido": "#F43F5E",
+}
 
 SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
@@ -36,6 +47,45 @@ Seguí estos 3 pasos:
 def configure_stdout() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+def write_bot_status(
+    bot_slug: Optional[str],
+    state: str,
+    current_task: str,
+    progress: int,
+) -> None:
+    """Actualiza bots/<slug>/status.json si se indicó un bot."""
+    if not bot_slug:
+        return
+    bot_dir = REPO_ROOT / "bots" / bot_slug
+    if not bot_dir.exists():
+        return
+
+    status_path = bot_dir / "status.json"
+    color = DEFAULT_BOT_COLORS.get(bot_slug, "#38BDF8")
+    if status_path.exists():
+        try:
+            existing = json.loads(status_path.read_text(encoding="utf-8"))
+            if isinstance(existing.get("color"), str) and existing["color"].startswith("#"):
+                color = existing["color"]
+        except (OSError, ValueError):
+            pass
+
+    payload = {
+        "state": state,
+        "currentTask": current_task,
+        "progress": max(0, min(100, int(progress))),
+        "color": color,
+        "updatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    try:
+        status_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
 
 
 def load_dotenv_if_available() -> None:
@@ -96,7 +146,8 @@ def build_raw_message(to_addr: str, subject: str, body_text: str) -> str:
     return base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
 
 
-def cmd_list_unread(service: Any, max_results: int) -> int:
+def cmd_list_unread(service: Any, max_results: int, bot_slug: Optional[str]) -> int:
+    write_bot_status(bot_slug, "working", "Consultando correos no leídos en Gmail...", 30)
     result = (
         service.users()
         .messages()
@@ -106,6 +157,7 @@ def cmd_list_unread(service: Any, max_results: int) -> int:
     messages: List[dict] = result.get("messages", [])
     if not messages:
         print("No tenés correos sin leer.")
+        write_bot_status(bot_slug, "done", "Bandeja revisada: 0 correos sin leer", 100)
         return 0
 
     print(f"Correos sin leer ({len(messages)}):\n")
@@ -133,10 +185,23 @@ def cmd_list_unread(service: Any, max_results: int) -> int:
         if snippet:
             print(f"   Resumen: {snippet}")
         print()
+    write_bot_status(
+        bot_slug,
+        "done",
+        f"Se revisaron {len(messages)} correos no leídos",
+        100,
+    )
     return 0
 
 
-def cmd_create_draft(service: Any, to_addr: str, subject: str, body_text: str) -> int:
+def cmd_create_draft(
+    service: Any,
+    to_addr: str,
+    subject: str,
+    body_text: str,
+    bot_slug: Optional[str],
+) -> int:
+    write_bot_status(bot_slug, "working", f"Creando borrador para {to_addr}...", 50)
     raw = build_raw_message(to_addr, subject, body_text)
     draft = (
         service.users()
@@ -144,6 +209,7 @@ def cmd_create_draft(service: Any, to_addr: str, subject: str, body_text: str) -
         .create(userId="me", body={"message": {"raw": raw}})
         .execute()
     )
+    write_bot_status(bot_slug, "done", f"Borrador creado para {to_addr}", 100)
     print("Borrador creado correctamente (NO enviado).")
     print(f"  Draft ID: {draft.get('id')}")
     print(f"  Para:     {to_addr}")
@@ -151,8 +217,19 @@ def cmd_create_draft(service: Any, to_addr: str, subject: str, body_text: str) -
     return 0
 
 
-def cmd_send_draft(service: Any, draft_id: str, confirm: bool) -> int:
+def cmd_send_draft(
+    service: Any,
+    draft_id: str,
+    confirm: bool,
+    bot_slug: Optional[str],
+) -> int:
     if not confirm:
+        write_bot_status(
+            bot_slug,
+            "waiting_approval",
+            f"Esperando confirmación para enviar borrador {draft_id}",
+            50,
+        )
         print(
             "Bloqueado por seguridad: para enviar un borrador debés pasar --confirm "
             "luego de mostrar vista previa y recibir aprobación del usuario.",
@@ -160,20 +237,33 @@ def cmd_send_draft(service: Any, draft_id: str, confirm: bool) -> int:
         )
         return 2
 
+    write_bot_status(bot_slug, "working", f"Enviando borrador {draft_id}...", 75)
     sent = (
         service.users()
         .drafts()
         .send(userId="me", body={"id": draft_id})
         .execute()
     )
+    write_bot_status(bot_slug, "done", "Borrador enviado correctamente", 100)
     print(f"Borrador enviado. Message ID: {sent.get('id')}")
     return 0
 
 
 def cmd_send(
-    service: Any, to_addr: str, subject: str, body_text: str, confirm: bool
+    service: Any,
+    to_addr: str,
+    subject: str,
+    body_text: str,
+    confirm: bool,
+    bot_slug: Optional[str],
 ) -> int:
     if not confirm:
+        write_bot_status(
+            bot_slug,
+            "waiting_approval",
+            f"Esperando confirmación para enviar correo a {to_addr}",
+            50,
+        )
         print("Vista previa (NO enviado — falta --confirm):\n")
         print(f"  Para:   {to_addr}")
         print(f"  Asunto: {subject}")
@@ -185,6 +275,7 @@ def cmd_send(
         )
         return 2
 
+    write_bot_status(bot_slug, "working", f"Enviando correo a {to_addr}...", 75)
     raw = build_raw_message(to_addr, subject, body_text)
     sent = (
         service.users()
@@ -192,6 +283,7 @@ def cmd_send(
         .send(userId="me", body={"raw": raw})
         .execute()
     )
+    write_bot_status(bot_slug, "done", f"Correo enviado a {to_addr}", 100)
     print(f"Correo enviado correctamente. Message ID: {sent.get('id')}")
     return 0
 
@@ -212,6 +304,11 @@ def parse_args() -> argparse.Namespace:
         "--token",
         default=default_token,
         help=f"Ruta a token.json (por defecto: {default_token}).",
+    )
+    parser.add_argument(
+        "--bot",
+        default=os.getenv("ANTIGRAVITY_BOT_SLUG"),
+        help="Slug del bot para reportar estado en bots/<slug>/status.json.",
     )
 
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -263,10 +360,12 @@ def main() -> int:
 
     # Si falta --confirm en comandos de envío, fallamos antes de pedir OAuth.
     if args.command == "send-draft" and not args.confirm:
-        return cmd_send_draft(None, args.draft_id, confirm=False)
+        return cmd_send_draft(None, args.draft_id, confirm=False, bot_slug=args.bot)
     if args.command == "send" and not args.confirm:
         body_text = read_body(args.body, args.body_file)
-        return cmd_send(None, args.to, args.subject, body_text, confirm=False)
+        return cmd_send(
+            None, args.to, args.subject, body_text, confirm=False, bot_slug=args.bot
+        )
 
     service = get_gmail_service(
         Path(args.credentials).expanduser(),
@@ -274,15 +373,26 @@ def main() -> int:
     )
 
     if args.command == "list-unread":
-        return cmd_list_unread(service, max_results=args.max_results)
+        return cmd_list_unread(service, max_results=args.max_results, bot_slug=args.bot)
     if args.command == "create-draft":
         body_text = read_body(args.body, args.body_file)
-        return cmd_create_draft(service, args.to, args.subject, body_text)
+        return cmd_create_draft(
+            service, args.to, args.subject, body_text, bot_slug=args.bot
+        )
     if args.command == "send-draft":
-        return cmd_send_draft(service, args.draft_id, confirm=args.confirm)
+        return cmd_send_draft(
+            service, args.draft_id, confirm=args.confirm, bot_slug=args.bot
+        )
     if args.command == "send":
         body_text = read_body(args.body, args.body_file)
-        return cmd_send(service, args.to, args.subject, body_text, confirm=args.confirm)
+        return cmd_send(
+            service,
+            args.to,
+            args.subject,
+            body_text,
+            confirm=args.confirm,
+            bot_slug=args.bot,
+        )
 
     return 1
 

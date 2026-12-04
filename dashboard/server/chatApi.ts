@@ -1,0 +1,1072 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import {
+  GoogleGenAI,
+  Type,
+  type Content,
+  type FunctionDeclaration,
+  type GenerateContentResponse,
+  type Part,
+} from '@google/genai';
+
+const execFileAsync = promisify(execFile);
+
+export const DEFAULT_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_MODELS = ['gemini-3.8-flash'];
+
+function normalizeModel(raw?: string): string {
+  const trimmed = (raw ?? '').trim();
+  return trimmed || DEFAULT_MODEL;
+}
+
+function extractApiErrorMessage(err: unknown): string {
+  if (err instanceof Error) {
+    const msg = err.message || 'Error desconocido en Gemini API';
+    // Intentar extraer mensaje limpio si viene embebido como JSON
+    try {
+      const jsonStart = msg.indexOf('{');
+      if (jsonStart !== -1) {
+        const parsed = JSON.parse(msg.slice(jsonStart)) as {
+          error?: { message?: string; status?: string; code?: number };
+        };
+        if (parsed.error?.message) {
+          const codePart = parsed.error.code ? ` (${parsed.error.code})` : '';
+          return `${parsed.error.message}${codePart}`;
+        }
+      }
+    } catch {
+      // Usar mensaje original
+    }
+    return msg;
+  }
+  return String(err);
+}
+
+function isModelUnavailableError(err: unknown): boolean {
+  const msg = extractApiErrorMessage(err).toLowerCase();
+  return (
+    msg.includes('404') ||
+    msg.includes('not found') ||
+    msg.includes('is not found') ||
+    msg.includes('not supported for generatecontent') ||
+    msg.includes('model_not_found')
+  );
+}
+
+async function generateWithFallback(
+  ai: GoogleGenAI,
+  requestedModel: string,
+  contents: Content[] | string,
+  config: Record<string, unknown>
+): Promise<{ response: GenerateContentResponse; usedModel: string }> {
+  const candidates = Array.from(
+    new Set([normalizeModel(requestedModel), ...FALLBACK_MODELS])
+  );
+
+  let lastError: unknown;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const model = candidates[i];
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents,
+        config,
+      });
+      return { response, usedModel: model };
+    } catch (err) {
+      lastError = err;
+      if (isModelUnavailableError(err) && i < candidates.length - 1) {
+        continue;
+      }
+      throw new Error(extractApiErrorMessage(err));
+    }
+  }
+  throw new Error(extractApiErrorMessage(lastError));
+}
+
+export interface ChatAttachment {
+  botSlug: string;
+  fileName: string;
+  downloadUrl: string;
+  relativePath: string;
+  summary?: string;
+}
+
+export interface StoredChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  botSlug?: string;
+  botName?: string;
+  modelUsed?: string;
+  text: string;
+  attachments?: ChatAttachment[];
+  toolsUsed?: string[];
+  timestamp: string;
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function isInsideDir(baseDir: string, candidate: string): boolean {
+  const rel = path.relative(baseDir, candidate);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+async function readEnvFile(repoRoot: string): Promise<Record<string, string>> {
+  const envPath = path.join(repoRoot, '.env');
+  const map: Record<string, string> = {};
+  try {
+    const raw = await fs.readFile(envPath, 'utf-8');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq === -1) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let val = trimmed.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      map[key] = val;
+    }
+  } catch {
+    // .env opcional
+  }
+  return map;
+}
+
+function getHeaderString(req: IncomingMessage | undefined, name: string): string {
+  if (!req) return '';
+  const raw = req.headers[name.toLowerCase()];
+  if (typeof raw === 'string') return raw.trim();
+  if (Array.isArray(raw) && raw.length > 0) return raw[0].trim();
+  return '';
+}
+
+async function getGeminiConfig(
+  repoRoot: string,
+  req?: IncomingMessage
+): Promise<{ apiKey: string; model: string }> {
+  const fileEnv = await readEnvFile(repoRoot);
+  const headerKey = getHeaderString(req, 'x-gemini-api-key');
+  const headerModel = getHeaderString(req, 'x-gemini-model');
+  const apiKey = (headerKey || process.env.GEMINI_API_KEY || fileEnv.GEMINI_API_KEY || '').trim();
+  const model = normalizeModel(headerModel || process.env.GEMINI_MODEL || fileEnv.GEMINI_MODEL);
+  return { apiKey, model };
+}
+
+async function saveGeminiApiKey(
+  repoRoot: string,
+  apiKey: string,
+  model?: string
+): Promise<{ model: string }> {
+  const envPath = path.join(repoRoot, '.env');
+  const trimmedKey = apiKey.trim();
+  const trimmedModel = normalizeModel(model);
+
+  let lines: string[] = [];
+  try {
+    const raw = await fs.readFile(envPath, 'utf-8');
+    lines = raw.split(/\r?\n/);
+  } catch {
+    lines = [];
+  }
+
+  let updatedKey = false;
+  let updatedModel = false;
+  const nextLines = lines.map((line) => {
+    if (/^\s*GEMINI_API_KEY\s*=/.test(line)) {
+      updatedKey = true;
+      return `GEMINI_API_KEY=${trimmedKey}`;
+    }
+    if (/^\s*GEMINI_MODEL\s*=/.test(line)) {
+      updatedModel = true;
+      return `GEMINI_MODEL=${trimmedModel}`;
+    }
+    return line;
+  });
+
+  if (!updatedKey) nextLines.push(`GEMINI_API_KEY=${trimmedKey}`);
+  if (!updatedModel) nextLines.push(`GEMINI_MODEL=${trimmedModel}`);
+
+  await fs.writeFile(
+    envPath,
+    `${nextLines.filter((l, i, arr) => i < arr.length - 1 || l !== '').join('\n')}\n`,
+    'utf-8'
+  );
+  process.env.GEMINI_API_KEY = trimmedKey;
+  process.env.GEMINI_MODEL = trimmedModel;
+
+  return { model: trimmedModel };
+}
+
+async function updateBotStatus(
+  botsDir: string,
+  slug: string,
+  state: 'idle' | 'thinking' | 'working' | 'waiting_approval' | 'done',
+  currentTask: string,
+  progress: number
+): Promise<void> {
+  const statusPath = path.join(botsDir, slug, 'status.json');
+  let existing: Record<string, unknown> = {};
+  try {
+    existing = JSON.parse(await fs.readFile(statusPath, 'utf-8')) as Record<string, unknown>;
+  } catch {
+    existing = {};
+  }
+
+  const next = {
+    ...existing,
+    state,
+    currentTask,
+    progress: Math.max(0, Math.min(100, Math.round(progress))),
+    updatedAt: nowIso(),
+  };
+
+  try {
+    await fs.writeFile(statusPath, JSON.stringify(next, null, 2), 'utf-8');
+  } catch {
+    // Ignorar error de escritura temporal
+  }
+}
+
+async function appendPipelineEvent(
+  botsDir: string,
+  event: {
+    type: 'message' | 'file_transfer' | 'file_ready';
+    from: string;
+    to: string;
+    text: string;
+    fileName?: string;
+    filePath?: string;
+    summary?: string;
+  }
+): Promise<void> {
+  const eventsPath = path.join(botsDir, 'pipeline_events.json');
+  let events: Array<Record<string, unknown>> = [];
+  try {
+    const parsed = JSON.parse(await fs.readFile(eventsPath, 'utf-8')) as {
+      events?: Array<Record<string, unknown>>;
+    };
+    if (Array.isArray(parsed.events)) events = parsed.events;
+  } catch {
+    events = [];
+  }
+
+  events.push({
+    id: `evt-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    ...event,
+    timestamp: nowIso(),
+  });
+
+  try {
+    await fs.writeFile(
+      eventsPath,
+      JSON.stringify({ events: events.slice(-40) }, null, 2),
+      'utf-8'
+    );
+  } catch {
+    // Ignorar error de escritura
+  }
+}
+
+async function readHistoryFile(historyPath: string): Promise<StoredChatMessage[]> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(historyPath, 'utf-8')) as {
+      messages?: StoredChatMessage[];
+    };
+    return Array.isArray(parsed.messages) ? parsed.messages : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeHistoryFile(
+  historyPath: string,
+  messages: StoredChatMessage[]
+): Promise<void> {
+  await fs.mkdir(path.dirname(historyPath), { recursive: true });
+  await fs.writeFile(
+    historyPath,
+    JSON.stringify({ messages: messages.slice(-60) }, null, 2),
+    'utf-8'
+  );
+}
+
+async function readBotPromptContext(
+  botsDir: string,
+  botSlug: string
+): Promise<{ name: string; systemInstruction: string }> {
+  const botDir = path.join(botsDir, botSlug);
+  let agentsMd = '';
+  let memoriaMd = '';
+
+  try {
+    agentsMd = await fs.readFile(path.join(botDir, 'AGENTS.md'), 'utf-8');
+  } catch {
+    agentsMd = `# Bot: ${botSlug}\nSos un bot asistente especializado.`;
+  }
+  try {
+    memoriaMd = await fs.readFile(path.join(botDir, 'memoria.md'), 'utf-8');
+  } catch {
+    memoriaMd = '(Sin memoria previa.)';
+  }
+
+  const nameMatch = agentsMd.match(/^#\s+(?:Bot:\s*)?(.+)$/m);
+  const name = nameMatch ? nameMatch[1].trim() : botSlug;
+
+  const systemInstruction = [
+    agentsMd,
+    '',
+    '---',
+    '## Memoria persistente actual del usuario (`memoria.md`):',
+    memoriaMd,
+    '',
+    '---',
+    '## Instrucciones de ejecución en el Monitor Local:',
+    '- Respondé siempre en español rioplatense natural manteniendo tu personalidad.',
+    '- Tenés herramientas locales reales disponibles mediante function calling:',
+    '  - `generar_excel_gastos`: crea el archivo .xlsx ejecutivo en bots/raul/workspace/ y actualiza ultimo_balance.json.',
+    '  - `leer_balance_raul`: lee bots/raul/workspace/ultimo_balance.json para conocer sueldo, gastos y sobrante real.',
+    '  - `guardar_memoria`: guarda preferencias o aprendizajes útiles en tu memoria.md.',
+    '  - `listar_archivos_workspace`: lista archivos ya creados en tu workspace/.',
+    '  - `guardar_plan_inversion`: guarda un informe Markdown en bots/jose/workspace/Plan_Inversion_YYYY-MM.md.',
+    '- Cuando el usuario te pida generar un Excel o analizar el balance de Raúl, ejecutá la herramienta correspondiente en vez de inventar datos.',
+    '- Sé claro, estructurado y directo.',
+  ].join('\n');
+
+  return { name, systemInstruction };
+}
+
+const TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  {
+    name: 'generar_excel_gastos',
+    description:
+      'Ejecuta el script Python generador_excel_gastos.py para crear el Panel de Gastos Mensual (.xlsx) con KPIs, fórmulas SUM/SUMIF y gráfico nativo en bots/raul/workspace/ y guarda ultimo_balance.json.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        sueldo: {
+          type: Type.NUMBER,
+          description: 'Sueldo neto mensual del usuario en pesos argentinos (ARS).',
+        },
+        mes: {
+          type: Type.STRING,
+          description: 'Mes del panel en formato AAAA-MM (ej. 2026-12).',
+        },
+        gastos: {
+          type: Type.ARRAY,
+          description: 'Lista de gastos fijos y variables del mes.',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              categoria: { type: Type.STRING, description: 'Ej. Vivienda, Servicios, Supermercado, Transporte, Salidas' },
+              concepto: { type: Type.STRING, description: 'Descripción corta del gasto' },
+              tipo: { type: Type.STRING, description: 'Fijo o Variable' },
+              monto: { type: Type.NUMBER, description: 'Monto numérico en ARS' },
+              fecha: { type: Type.STRING, description: 'Fecha YYYY-MM-DD (opcional)' },
+              estado: { type: Type.STRING, description: 'Pagado o Pendiente (opcional)' },
+            },
+            required: ['categoria', 'concepto', 'tipo', 'monto'],
+          },
+        },
+        notify_to: {
+          type: Type.STRING,
+          description: 'Opcional: slug del bot destinatario (ej. "jose") para animar la transferencia del Excel.',
+        },
+      },
+      required: ['sueldo', 'gastos'],
+    },
+  },
+  {
+    name: 'leer_balance_raul',
+    description:
+      'Lee bots/raul/workspace/ultimo_balance.json para obtener sueldo, gastos totales, sobrante mensual invertible y ruta del último Excel generado por Raúl.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: 'guardar_memoria',
+    description:
+      'Guarda una nueva preferencia, regla o dato útil en bots/<botSlug>/memoria.md (nunca guardar contraseñas ni API keys).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        nota: { type: Type.STRING, description: 'Dato o preferencia concreta en 1 línea.' },
+        seccion: {
+          type: Type.STRING,
+          description:
+            'Sección destino: Preferencias del usuario, Contexto activo, Aprendizajes y decisiones o Pendientes.',
+        },
+      },
+      required: ['nota'],
+    },
+  },
+  {
+    name: 'listar_archivos_workspace',
+    description:
+      'Lista los archivos generados dentro de bots/<botSlug>/workspace/ con sus rutas de descarga.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: 'guardar_plan_inversion',
+    description:
+      'Guarda el informe completo de inversión en Markdown en bots/jose/workspace/Plan_Inversion_<mes>.md para que el usuario pueda descargarlo desde el chat.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        mes: { type: Type.STRING, description: 'Mes en formato AAAA-MM (ej. 2026-12).' },
+        contenido_markdown: { type: Type.STRING, description: 'Contenido completo del plan en Markdown.' },
+      },
+      required: ['mes', 'contenido_markdown'],
+    },
+  },
+];
+
+async function executeLocalTool(
+  repoRoot: string,
+  botsDir: string,
+  botSlug: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  attachments: ChatAttachment[],
+  defaultNotifyTo?: string
+): Promise<Record<string, unknown>> {
+  if (toolName === 'generar_excel_gastos') {
+    const sueldo = Number(args.sueldo ?? 0);
+    const mes =
+      typeof args.mes === 'string' && /^\d{4}-\d{2}$/.test(args.mes)
+        ? args.mes
+        : new Date().toISOString().slice(0, 7);
+    const gastos = Array.isArray(args.gastos) ? args.gastos : [];
+    const notifyTo =
+      typeof args.notify_to === 'string' && args.notify_to.trim()
+        ? args.notify_to.trim()
+        : defaultNotifyTo;
+
+    if (!Number.isFinite(sueldo) || sueldo <= 0 || gastos.length === 0) {
+      return {
+        ok: false,
+        error: 'Se necesita un sueldo mayor a 0 y al menos un gasto en la lista.',
+      };
+    }
+
+    await updateBotStatus(botsDir, botSlug, 'working', `Armando Panel_Gastos_${mes}.xlsx...`, 55);
+
+    const tmpFile = path.join(os.tmpdir(), `gastos_${Date.now()}.json`);
+    await fs.writeFile(tmpFile, JSON.stringify(gastos, null, 2), 'utf-8');
+
+    const scriptPath = path.join(
+      repoRoot,
+      '.agents',
+      'skills',
+      'generar-excel-gastos',
+      'tools',
+      'generador_excel_gastos.py'
+    );
+    const cliArgs = [
+      scriptPath,
+      '--sueldo',
+      String(sueldo),
+      '--mes',
+      mes,
+      '--gastos-file',
+      tmpFile,
+      '--bot',
+      botSlug,
+    ];
+    if (notifyTo) {
+      cliArgs.push('--notify-to', notifyTo);
+    }
+
+    try {
+      const { stdout } = await execFileAsync('python', cliArgs, {
+        cwd: repoRoot,
+        timeout: 30000,
+      });
+      const balance = JSON.parse(stdout.trim()) as Record<string, unknown>;
+      const fileName = String(balance.nombre_excel ?? `Panel_Gastos_${mes}.xlsx`);
+      const relativePath = String(
+        balance.ruta_excel ?? `bots/raul/workspace/${fileName}`
+      );
+      const downloadUrl = `/api/files/raul/${encodeURIComponent(fileName)}`;
+
+      attachments.push({
+        botSlug: 'raul',
+        fileName,
+        downloadUrl,
+        relativePath,
+        summary: `Sobrante invertible: $${Math.round(
+          Number(balance.sobrante_mensual ?? 0)
+        ).toLocaleString('es-AR')} (${String(balance.porcentaje_ahorro ?? 0)}%)`,
+      });
+
+      return { ok: true, balance, fileName, downloadUrl };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Error ejecutando generador_excel_gastos.py',
+      };
+    } finally {
+      await fs.unlink(tmpFile).catch(() => undefined);
+    }
+  }
+
+  if (toolName === 'leer_balance_raul') {
+    await updateBotStatus(botsDir, botSlug, 'working', 'Leyendo ultimo_balance.json de Raúl...', 45);
+    const balPath = path.join(botsDir, 'raul', 'workspace', 'ultimo_balance.json');
+    try {
+      const data = JSON.parse(await fs.readFile(balPath, 'utf-8')) as Record<string, unknown>;
+      return { ok: true, balance: data };
+    } catch {
+      return {
+        ok: false,
+        error: 'Todavía no existe ultimo_balance.json. Pedile primero a Raúl que arme el panel de gastos.',
+      };
+    }
+  }
+
+  if (toolName === 'guardar_memoria') {
+    const nota = typeof args.nota === 'string' ? args.nota.trim() : '';
+    const seccion =
+      typeof args.seccion === 'string' && args.seccion.trim()
+        ? args.seccion.trim()
+        : 'Aprendizajes y decisiones';
+
+    if (!nota) return { ok: false, error: 'Nota vacía.' };
+    if (/AIza|sk-|password|contraseñ/i.test(nota)) {
+      return { ok: false, error: 'Bloqueado: no se permiten secretos ni contraseñas en memoria.md.' };
+    }
+
+    const memPath = path.join(botsDir, botSlug, 'memoria.md');
+    let content = '';
+    try {
+      content = await fs.readFile(memPath, 'utf-8');
+    } catch {
+      content = `# Memoria del Bot: ${botSlug}\n\n## ${seccion}\n`;
+    }
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const line = `- [${dateTag}] ${nota}`;
+    const headingRegex = new RegExp(`(##\\s+${seccion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\n]*\\n)`, 'i');
+    if (headingRegex.test(content)) {
+      content = content.replace(headingRegex, `$1${line}\n`);
+    } else {
+      content = `${content.trimEnd()}\n\n## ${seccion}\n${line}\n`;
+    }
+    await fs.writeFile(memPath, content, 'utf-8');
+    return { ok: true, saved: line };
+  }
+
+  if (toolName === 'listar_archivos_workspace') {
+    const wsDir = path.join(botsDir, botSlug, 'workspace');
+    try {
+      const entries = await fs.readdir(wsDir, { withFileTypes: true });
+      const files = entries
+        .filter((e) => e.isFile() && e.name !== '.gitkeep' && !e.name.startsWith('.'))
+        .map((e) => ({
+          fileName: e.name,
+          downloadUrl: `/api/files/${encodeURIComponent(botSlug)}/${encodeURIComponent(e.name)}`,
+        }));
+      return { ok: true, files };
+    } catch {
+      return { ok: true, files: [] };
+    }
+  }
+
+  if (toolName === 'guardar_plan_inversion') {
+    const mes =
+      typeof args.mes === 'string' && /^\d{4}-\d{2}$/.test(args.mes)
+        ? args.mes
+        : new Date().toISOString().slice(0, 7);
+    const md = typeof args.contenido_markdown === 'string' ? args.contenido_markdown : '';
+    if (!md.trim()) return { ok: false, error: 'Contenido vacío.' };
+
+    await updateBotStatus(botsDir, botSlug, 'working', `Guardando Plan_Inversion_${mes}.md...`, 80);
+    const targetSlug = botSlug === 'jose' ? 'jose' : botSlug;
+    const fileName = `Plan_Inversion_${mes}.md`;
+    const wsDir = path.join(botsDir, targetSlug, 'workspace');
+    await fs.mkdir(wsDir, { recursive: true });
+    await fs.writeFile(path.join(wsDir, fileName), md, 'utf-8');
+
+    const relativePath = `bots/${targetSlug}/workspace/${fileName}`;
+    const downloadUrl = `/api/files/${encodeURIComponent(targetSlug)}/${encodeURIComponent(fileName)}`;
+
+    attachments.push({
+      botSlug: targetSlug,
+      fileName,
+      downloadUrl,
+      relativePath,
+      summary: 'Informe de 3 carteras rumbo a 2027',
+    });
+
+    await appendPipelineEvent(botsDir, {
+      type: 'file_ready',
+      from: targetSlug,
+      to: 'usuario',
+      text: `Informe listo: ${fileName} con 3 carteras concretas rumbo a 2027.`,
+      fileName,
+      filePath: relativePath,
+      summary: 'Plan de inversión guardado',
+    });
+
+    return { ok: true, fileName, downloadUrl };
+  }
+
+  return { ok: false, error: `Herramienta desconocida: ${toolName}` };
+}
+
+async function runBotTurn(params: {
+  repoRoot: string;
+  botsDir: string;
+  botSlug: string;
+  userMessage: string;
+  history: StoredChatMessage[];
+  defaultNotifyTo?: string;
+  req?: IncomingMessage;
+}): Promise<{
+  botName: string;
+  reply: string;
+  attachments: ChatAttachment[];
+  toolsUsed: string[];
+  usedModel: string;
+}> {
+  const { repoRoot, botsDir, botSlug, userMessage, history, defaultNotifyTo, req } = params;
+  const { apiKey, model } = await getGeminiConfig(repoRoot, req);
+  if (!apiKey) {
+    throw new Error(
+      'Falta configurar GEMINI_API_KEY. Hacé clic en el botón "API Key" arriba a la derecha o agregala en el archivo .env en la raíz.'
+    );
+  }
+
+  const ai = new GoogleGenAI({ apiKey });
+  const { name: botName, systemInstruction } = await readBotPromptContext(botsDir, botSlug);
+  const attachments: ChatAttachment[] = [];
+  const toolsUsed: string[] = [];
+
+  await updateBotStatus(botsDir, botSlug, 'thinking', `${botName} está analizando tu pedido...`, 20);
+
+  const contents: Content[] = history.slice(-14).map((m) => ({
+    role: m.role === 'user' ? 'user' : 'model',
+    parts: [{ text: m.text }],
+  }));
+  contents.push({ role: 'user', parts: [{ text: userMessage }] });
+
+  let finalReply = '';
+  let activeModel = model;
+
+  try {
+    for (let step = 0; step < 5; step += 1) {
+      const { response, usedModel } = await generateWithFallback(ai, activeModel, contents, {
+        systemInstruction,
+        tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+        temperature: 0.55,
+        maxOutputTokens: 2400,
+      });
+      activeModel = usedModel;
+
+      const parts: Part[] = response.candidates?.[0]?.content?.parts ?? [];
+      const functionCalls = parts.filter((p) => Boolean(p.functionCall));
+
+      if (functionCalls.length > 0) {
+        contents.push({ role: 'model', parts });
+        const responseParts: Part[] = [];
+
+        for (const callPart of functionCalls) {
+          const fn = callPart.functionCall!;
+          const fnName = fn.name ?? '';
+          toolsUsed.push(fnName);
+          const result = await executeLocalTool(
+            repoRoot,
+            botsDir,
+            botSlug,
+            fnName,
+            (fn.args as Record<string, unknown>) ?? {},
+            attachments,
+            defaultNotifyTo
+          );
+          responseParts.push({
+            functionResponse: {
+              name: fnName,
+              response: result,
+            },
+          });
+        }
+
+        contents.push({ role: 'user', parts: responseParts });
+        continue;
+      }
+
+      finalReply =
+        response.text?.trim() ||
+        parts
+          .map((p) => p.text ?? '')
+          .join('')
+          .trim();
+      break;
+    }
+
+    if (!finalReply) {
+      finalReply = 'Listo, ya procesé tu pedido.';
+    }
+
+    await updateBotStatus(
+      botsDir,
+      botSlug,
+      'done',
+      attachments.length > 0
+        ? `Listo: ${attachments[attachments.length - 1].fileName}`
+        : 'Respuesta enviada',
+      100
+    );
+
+    // Volver suavemente a idle después de 6 segundos
+    setTimeout(() => {
+      void updateBotStatus(botsDir, botSlug, 'idle', 'En espera de instrucciones', 0);
+    }, 6000);
+
+    return { botName, reply: finalReply, attachments, toolsUsed, usedModel: activeModel };
+  } catch (err) {
+    await updateBotStatus(botsDir, botSlug, 'idle', 'Listo para reintentar', 0);
+    throw err;
+  }
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  if (chunks.length === 0) return {};
+  return JSON.parse(Buffer.concat(chunks).toString('utf-8')) as Record<string, unknown>;
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify(payload));
+}
+
+function contentTypeForExt(ext: string): string {
+  switch (ext.toLowerCase()) {
+    case '.xlsx':
+      return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    case '.md':
+      return 'text/markdown; charset=utf-8';
+    case '.json':
+      return 'application/json; charset=utf-8';
+    case '.csv':
+      return 'text/csv; charset=utf-8';
+    case '.pdf':
+      return 'application/pdf';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+export async function handleChatApiRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  urlObj: URL,
+  repoRoot: string,
+  botsDir: string
+): Promise<boolean> {
+  // 1. GET /api/config/status
+  if (urlObj.pathname === '/api/config/status' && req.method === 'GET') {
+    const cfg = await getGeminiConfig(repoRoot, req);
+    sendJson(res, 200, { configured: Boolean(cfg.apiKey), model: cfg.model });
+    return true;
+  }
+
+  // 2. POST /api/config/api-key y alias POST /api/config/key
+  if (
+    (urlObj.pathname === '/api/config/api-key' || urlObj.pathname === '/api/config/key') &&
+    req.method === 'POST'
+  ) {
+    const body = await readJsonBody(req);
+    const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    const model = typeof body.model === 'string' ? body.model.trim() : undefined;
+    if (!apiKey) {
+      sendJson(res, 400, { error: 'Ingresá una GEMINI_API_KEY válida.' });
+      return true;
+    }
+    const saved = await saveGeminiApiKey(repoRoot, apiKey, model);
+    sendJson(res, 200, { ok: true, configured: true, model: saved.model });
+    return true;
+  }
+
+  // 2b. POST /api/config/test (Ping real a Gemini con @google/genai)
+  if (urlObj.pathname === '/api/config/test' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const cfg = await getGeminiConfig(repoRoot, req);
+    const apiKey =
+      typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : cfg.apiKey;
+    const requestedModel =
+      typeof body.model === 'string' && body.model.trim()
+        ? normalizeModel(body.model)
+        : cfg.model;
+
+    if (!apiKey) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Ingresá una GEMINI_API_KEY antes de probar la conexión.',
+      });
+      return true;
+    }
+
+    const startedAt = Date.now();
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const { response, usedModel } = await generateWithFallback(
+        ai,
+        requestedModel,
+        'Respondé únicamente: OK',
+        {
+          temperature: 0,
+          maxOutputTokens: 16,
+        }
+      );
+      const latencyMs = Date.now() - startedAt;
+      sendJson(res, 200, {
+        ok: true,
+        model: usedModel,
+        requestedModel,
+        fallbackUsed: usedModel !== requestedModel,
+        latencyMs,
+        reply: (response.text ?? 'OK').trim(),
+      });
+    } catch (err) {
+      sendJson(res, 400, {
+        ok: false,
+        error: extractApiErrorMessage(err),
+      });
+    }
+    return true;
+  }
+
+  // 3. GET / DELETE /api/chat/history
+  if (urlObj.pathname === '/api/chat/history') {
+    const mode = urlObj.searchParams.get('mode');
+    const bot = urlObj.searchParams.get('bot') ?? '';
+    let historyPath = '';
+
+    if (mode === 'team') {
+      historyPath = path.join(botsDir, 'team_chat_history.json');
+    } else if (/^[a-z0-9-_]+$/i.test(bot)) {
+      historyPath = path.join(botsDir, bot, 'chat_history.json');
+    } else {
+      sendJson(res, 400, { error: 'Parámetro bot o mode=team requerido.' });
+      return true;
+    }
+
+    if (req.method === 'GET') {
+      const messages = await readHistoryFile(historyPath);
+      sendJson(res, 200, { messages });
+      return true;
+    }
+    if (req.method === 'DELETE') {
+      await writeHistoryFile(historyPath, []);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+  }
+
+  // 4. POST /api/chat (1 a 1)
+  if (urlObj.pathname === '/api/chat' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const botSlug = typeof body.botSlug === 'string' ? body.botSlug.trim() : '';
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+
+    if (!/^[a-z0-9-_]+$/i.test(botSlug) || !message) {
+      sendJson(res, 400, { error: 'botSlug y message son obligatorios.' });
+      return true;
+    }
+
+    const historyPath = path.join(botsDir, botSlug, 'chat_history.json');
+    const existingHistory = await readHistoryFile(historyPath);
+
+    await appendPipelineEvent(botsDir, {
+      type: 'message',
+      from: 'usuario',
+      to: botSlug,
+      text: message.length > 120 ? `${message.slice(0, 118)}…` : message,
+    });
+
+    const result = await runBotTurn({
+      repoRoot,
+      botsDir,
+      botSlug,
+      userMessage: message,
+      history: existingHistory,
+      req,
+    });
+
+    const userEntry: StoredChatMessage = {
+      id: `msg-${Date.now()}-u`,
+      role: 'user',
+      text: message,
+      timestamp: nowIso(),
+    };
+    const botEntry: StoredChatMessage = {
+      id: `msg-${Date.now()}-b`,
+      role: 'assistant',
+      botSlug,
+      botName: result.botName,
+      modelUsed: result.usedModel,
+      text: result.reply,
+      attachments: result.attachments,
+      toolsUsed: result.toolsUsed,
+      timestamp: nowIso(),
+    };
+
+    await writeHistoryFile(historyPath, [...existingHistory, userEntry, botEntry]);
+
+    sendJson(res, 200, {
+      reply: result.reply,
+      botName: result.botName,
+      modelUsed: result.usedModel,
+      attachments: result.attachments,
+      toolsUsed: result.toolsUsed,
+      message: botEntry,
+    });
+    return true;
+  }
+
+  // 5. POST /api/chat/team (Modo Equipo: Raúl + José encadenado en vivo)
+  if (urlObj.pathname === '/api/chat/team' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!message) {
+      sendJson(res, 400, { error: 'message es obligatorio.' });
+      return true;
+    }
+
+    const historyPath = path.join(botsDir, 'team_chat_history.json');
+    const existingHistory = await readHistoryFile(historyPath);
+
+    const mentionsRaul = /@?ra[uú]l/i.test(message);
+    const mentionsJose = /@?jos[eé]/i.test(message);
+    const onlyRaul = mentionsRaul && !mentionsJose && !/invert|cartera|2027|cedear|mep|lecap/i.test(message);
+    const onlyJose = mentionsJose && !mentionsRaul && !/excel|sueldo|gasto|planilla/i.test(message);
+
+    const userEntry: StoredChatMessage = {
+      id: `team-${Date.now()}-u`,
+      role: 'user',
+      text: message,
+      timestamp: nowIso(),
+    };
+
+    const newBotEntries: StoredChatMessage[] = [];
+
+    if (!onlyJose) {
+      await appendPipelineEvent(botsDir, {
+        type: 'message',
+        from: 'usuario',
+        to: 'raul',
+        text: message.length > 120 ? `${message.slice(0, 118)}…` : message,
+      });
+
+      const raulResult = await runBotTurn({
+        repoRoot,
+        botsDir,
+        botSlug: 'raul',
+        userMessage: onlyRaul
+          ? message
+          : `${message}\n\n[Nota de coordinación: si generás el Excel con generar_excel_gastos, pasá notify_to="jose" para transferírselo en vivo a José.]`,
+        history: existingHistory,
+        defaultNotifyTo: onlyRaul ? undefined : 'jose',
+        req,
+      });
+
+      newBotEntries.push({
+        id: `team-${Date.now()}-raul`,
+        role: 'assistant',
+        botSlug: 'raul',
+        botName: raulResult.botName,
+        modelUsed: raulResult.usedModel,
+        text: raulResult.reply,
+        attachments: raulResult.attachments,
+        toolsUsed: raulResult.toolsUsed,
+        timestamp: nowIso(),
+      });
+    }
+
+    if (!onlyRaul) {
+      const raulContext =
+        newBotEntries.length > 0
+          ? `\n\n[Raúl acaba de responder al usuario:\n${newBotEntries[0].text}\nAhora te toca a vos, José: llamá a leer_balance_raul para tomar los números exactos del sobrante mensual, armá las 3 carteras rumbo a 2027 y guardá el informe con guardar_plan_inversion.]`
+          : '\n\n[Llamá a leer_balance_raul si necesitás el último balance guardado.]';
+
+      const joseResult = await runBotTurn({
+        repoRoot,
+        botsDir,
+        botSlug: 'jose',
+        userMessage: `${message}${raulContext}`,
+        history: [...existingHistory, ...newBotEntries],
+        req,
+      });
+
+      newBotEntries.push({
+        id: `team-${Date.now()}-jose`,
+        role: 'assistant',
+        botSlug: 'jose',
+        botName: joseResult.botName,
+        modelUsed: joseResult.usedModel,
+        text: joseResult.reply,
+        attachments: joseResult.attachments,
+        toolsUsed: joseResult.toolsUsed,
+        timestamp: nowIso(),
+      });
+    }
+
+    await writeHistoryFile(historyPath, [...existingHistory, userEntry, ...newBotEntries]);
+    sendJson(res, 200, { messages: newBotEntries });
+    return true;
+  }
+
+  // 6. GET /api/files/:botSlug/:filename (descarga directa)
+  if (urlObj.pathname.startsWith('/api/files/') && req.method === 'GET') {
+    const parts = urlObj.pathname.replace('/api/files/', '').split('/').filter(Boolean);
+    if (parts.length !== 2) {
+      sendJson(res, 400, { error: 'Ruta de archivo inválida.' });
+      return true;
+    }
+    const botSlug = decodeURIComponent(parts[0]);
+    const fileName = decodeURIComponent(parts[1]);
+    if (!/^[a-z0-9-_]+$/i.test(botSlug) || fileName.includes('..') || fileName.includes('/') || fileName.includes('\\')) {
+      sendJson(res, 403, { error: 'Acceso denegado.' });
+      return true;
+    }
+
+    const wsDir = path.resolve(botsDir, botSlug, 'workspace');
+    const filePath = path.resolve(wsDir, fileName);
+    if (!isInsideDir(wsDir, filePath)) {
+      sendJson(res, 403, { error: 'Ruta fuera del workspace.' });
+      return true;
+    }
+
+    const bytes = await fs.readFile(filePath);
+    const ext = path.extname(fileName);
+    res.statusCode = 200;
+    res.setHeader('Content-Type', contentTypeForExt(ext));
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName.replace(/"/g, '')}"`);
+    res.end(bytes);
+    return true;
+  }
+
+  return false;
+}

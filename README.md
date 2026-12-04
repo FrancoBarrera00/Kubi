@@ -8,9 +8,11 @@ Repositorio plantilla listo para clonar en **Google Antigravity** y levantar tu 
 
 ```text
 .
-├── AGENTS.md                        # Orquestador global y creador interactivo de bots
+├── AGENTS.md                        # Orquestador global, creador de bots y protocolo status.json
+├── package.json                     # Acceso rápido al Monitor 3D (npm run monitor)
 ├── requirements.txt                 # Dependencias Python (para la skill de Gmail)
-├── .gitignore                       # Protege credenciales, .env y archivos personales
+├── .gitignore                       # Protege credenciales, .env, memorias y status.json
+├── dashboard/                       # Monitor Visual 3D en vivo (React + Vite + Three.js)
 ├── .agents/
 │   └── skills/
 │       ├── ordenar-carpetas/        # Organizador con --dry-run, por tipo/fecha y --undo
@@ -52,6 +54,22 @@ pip install -r requirements.txt
 ```
 
 Para configurar `credentials.json` de Gmail, seguí la guía de 3 pasos dentro de [.agents/skills/gestion-gmail/SKILL.md](.agents/skills/gestion-gmail/SKILL.md).
+
+---
+
+## Monitor Visual 3D ("Swarm de Bolas Peludas")
+
+Podés ver a todos tus bots en vivo como **esferas peludas 3D interactivas** (con física elástica al pasar el cursor, anillos de progreso, partículas en `working`/`thinking`, pulso ámbar en `waiting_approval` e inspector de `memoria.md`):
+
+```bash
+# Solo la primera vez (instala dependencias de dashboard/):
+npm run monitor:install
+
+# Para abrir el Monitor 3D en vivo:
+npm run monitor
+```
+
+El monitor consulta `bots/` cada 500 ms sin recargar la página: apenas creás un bot nuevo o un bot actualiza su `status.json`, aparece y se anima solo en pantalla. También incluye un botón **Simular Swarm** en la esquina superior derecha para probar todas las animaciones en 1 clic.
 
 ---
 
@@ -182,7 +200,7 @@ Las skills viven en `.agents/skills/` y las puede compartir cualquier bot:
 ## Seguridad y privacidad (listo para GitHub)
 
 - **Confirmación explícita obligatoria:** Ningún bot puede enviar correos, borrar archivos ni ejecutar comandos destructivos sin mostrarte primero una vista previa y recibir tu `"dale"` o `"confirmar"`.
-- **`.gitignore` blindado:** Los archivos `.env`, `credentials.json`, `token.json`, `.venv/`, tus bots personales nuevos en `bots/`, cualquier `memoria.md` y todo lo que guardes en `bots/*/workspace/` (salvo `.gitkeep`) quedan ignorados por Git automáticamente.
+- **`.gitignore` blindado:** Los archivos `.env`, `credentials.json`, `token.json`, `.venv/`, `dashboard/node_modules/`, tus bots personales nuevos en `bots/`, cualquier `memoria.md`, `status.json` y todo lo que guardes en `bots/*/workspace/` (salvo `.gitkeep`) quedan ignorados por Git automáticamente.
 - **Memoria limpia:** La skill `memoria-persistente` prohíbe guardar contraseñas, API keys o datos sensibles en `memoria.md`.
 
 ---

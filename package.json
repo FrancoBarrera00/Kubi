@@ -1,0 +1,11 @@
+{
+  "name": "fabrica-de-bots-antigravity",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Fábrica de Bots para Antigravity con Monitor Visual 3D en tiempo real",
+  "scripts": {
+    "monitor": "npm --prefix dashboard run dev",
+    "monitor:install": "npm --prefix dashboard install",
+    "monitor:build": "npm --prefix dashboard run build"
+  }
+}

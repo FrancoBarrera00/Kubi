@@ -1,0 +1,239 @@
+import { useState } from 'react';
+import { Bot, Sparkles, X, Loader2 } from 'lucide-react';
+import type {
+  BotInfo,
+  ToyBodyType,
+  ToyHeadAccessory,
+} from '../types';
+
+interface CreateBotModalProps {
+  onCreated: (bot: BotInfo) => void;
+  onClose: () => void;
+}
+
+const VIBRANT_COLORS = [
+  { hex: '#06B6D4', name: 'Turquesa' },
+  { hex: '#8B5CF6', name: 'Violeta' },
+  { hex: '#F97316', name: 'Naranja' },
+  { hex: '#EC4899', name: 'Rosa' },
+  { hex: '#10B981', name: 'Esmeralda' },
+  { hex: '#3B82F6', name: 'Azul' },
+  { hex: '#EAB308', name: 'Dorado' },
+  { hex: '#EF4444', name: 'Coral' },
+];
+
+const BODY_OPTIONS: Array<{ value: '' | ToyBodyType; label: string }> = [
+  { value: '', label: 'Automático (silueta única)' },
+  { value: 'organicCube', label: 'Cubo Orgánico' },
+  { value: 'owlCapsule', label: 'Cápsula Búho' },
+  { value: 'androidChubby', label: 'Androide Porcelana' },
+  { value: 'flameDrop', label: 'Gota Creativa' },
+  { value: 'hoodedSphere', label: 'Esfera Encapuchada' },
+  { value: 'bentoFolder', label: 'Cajita Bento' },
+];
+
+const ACCESSORY_OPTIONS: Array<{ value: '' | ToyHeadAccessory; label: string }> = [
+  { value: '', label: 'Automático (accesorio único)' },
+  { value: 'techVisorBadge', label: 'Visera Técnica + Insignia' },
+  { value: 'compassAntenna', label: 'Antena Brújula' },
+  { value: 'chestCoreHalo', label: 'Halo Orbital + Núcleo' },
+  { value: 'studioHeadphones', label: 'Auriculares de Estudio' },
+  { value: 'twinAtomRings', label: 'Anillos Orbitales' },
+  { value: 'articulatedTab', label: 'Pestaña Articulada' },
+];
+
+export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
+  const [name, setName] = useState('');
+  const [role, setRole] = useState('');
+  const [personality, setPersonality] = useState(
+    'Cercana, curiosa y directa en español rioplatense claro'
+  );
+  const [color, setColor] = useState('#06B6D4');
+  const [bodyType, setBodyType] = useState<'' | ToyBodyType>('');
+  const [headAccessory, setHeadAccessory] = useState<'' | ToyHeadAccessory>('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !role.trim()) {
+      setError('Completá el nombre y el rol principal del bot.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/bots', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name.trim(),
+          role: role.trim(),
+          personality: personality.trim(),
+          color,
+          ...(bodyType ? { bodyType } : {}),
+          ...(headAccessory ? { headAccessory } : {}),
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; bot?: BotInfo; error?: string };
+      if (!res.ok || !data.bot) {
+        throw new Error(data.error || 'No se pudo crear el bot.');
+      }
+      onCreated(data.bot);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error creando el bot.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
+      <div className="modal-panel modal-panel-md" onClick={(e) => e.stopPropagation()}>
+        <header className="modal-header">
+          <div className="modal-title-group">
+            <span
+              className="create-bot-icon-badge"
+              style={{
+                background: `${color}22`,
+                borderColor: `${color}66`,
+                color,
+              }}
+            >
+              <Bot size={18} />
+            </span>
+            <div>
+              <h2>Crear Bot Nuevo</h2>
+              <p className="modal-slug">
+                Genera su carpeta, AGENTS.md especializado y Designer Toy 3D único
+              </p>
+            </div>
+          </div>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Cerrar">
+            <X size={18} />
+          </button>
+        </header>
+
+        <form className="modal-body" onSubmit={(e) => void handleSubmit(e)}>
+          <label className="field-group">
+            <span>Nombre del bot</span>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ej. Sofía · Encuestadora Pro"
+              autoFocus
+              required
+            />
+          </label>
+
+          <label className="field-group">
+            <span>Rol / Para qué sirve</span>
+            <textarea
+              rows={3}
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+              placeholder="Ej. Diseñar encuestas de satisfacción, redactar preguntas sin sesgo y analizar resultados en tablas claras"
+              required
+            />
+          </label>
+
+          <label className="field-group">
+            <span>Personalidad y Tono</span>
+            <input
+              type="text"
+              value={personality}
+              onChange={(e) => setPersonality(e.target.value)}
+              placeholder="Ej. Cercana, curiosa, español rioplatense claro"
+            />
+          </label>
+
+          <div className="field-group">
+            <span>Color principal (tiñe su Designer Toy 3D y su chat)</span>
+            <div className="color-picker-row">
+              {VIBRANT_COLORS.map((swatch) => (
+                <button
+                  key={swatch.hex}
+                  type="button"
+                  className={`color-swatch ${
+                    color.toUpperCase() === swatch.hex ? 'selected' : ''
+                  }`}
+                  style={{ background: swatch.hex }}
+                  onClick={() => setColor(swatch.hex)}
+                  title={swatch.name}
+                  aria-label={swatch.name}
+                />
+              ))}
+              <label className="custom-color-input" title="Elegir color libre">
+                <input
+                  type="color"
+                  value={color}
+                  onChange={(e) => setColor(e.target.value.toUpperCase())}
+                />
+                <span>{color}</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="visual-style-grid">
+            <label className="field-group">
+              <span>Silueta 3D</span>
+              <select
+                value={bodyType}
+                onChange={(e) => setBodyType(e.target.value as '' | ToyBodyType)}
+              >
+                {BODY_OPTIONS.map((opt) => (
+                  <option key={opt.label} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="field-group">
+              <span>Accesorio 3D</span>
+              <select
+                value={headAccessory}
+                onChange={(e) => setHeadAccessory(e.target.value as '' | ToyHeadAccessory)}
+              >
+                {ACCESSORY_OPTIONS.map((opt) => (
+                  <option key={opt.label} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          {error && <p className="form-error">{error}</p>}
+
+          <div className="modal-actions-row">
+            <button type="button" className="inspect-btn" onClick={onClose}>
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              className="primary-btn create-submit-btn"
+              style={{ background: color }}
+              disabled={submitting}
+            >
+              {submitting ? (
+                <>
+                  <Loader2 size={14} className="spin" />
+                  <span>Creando...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles size={14} />
+                  <span>Crear Bot 3D</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

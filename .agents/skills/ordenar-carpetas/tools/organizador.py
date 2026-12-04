@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Organizador de carpetas seguro con vista previa (--dry-run) y deshacer (--undo).
+"""Organizador de carpetas seguro con vista previa (--dry-run), deshacer (--undo)
+y reporte de estado en tiempo real a bots/<slug>/status.json.
 
 Solo utiliza la biblioteca estándar de Python.
 """
@@ -9,12 +10,20 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 MANIFEST_NAME = ".organizador_undo.json"
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+DEFAULT_BOT_COLORS: Dict[str, str] = {
+    "asistente-personal": "#38BDF8",
+    "investigador-grokar": "#A855F7",
+    "creador-contenido": "#F43F5E",
+}
 
 EXTENSION_CATEGORIES: Dict[str, Tuple[str, ...]] = {
     "Documentos": (
@@ -54,6 +63,45 @@ EXT_TO_CATEGORY: Dict[str, str] = {
 def configure_stdout() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+def write_bot_status(
+    bot_slug: Optional[str],
+    state: str,
+    current_task: str,
+    progress: int,
+) -> None:
+    """Actualiza bots/<slug>/status.json si se indicó un bot."""
+    if not bot_slug:
+        return
+    bot_dir = REPO_ROOT / "bots" / bot_slug
+    if not bot_dir.exists():
+        return
+
+    status_path = bot_dir / "status.json"
+    color = DEFAULT_BOT_COLORS.get(bot_slug, "#38BDF8")
+    if status_path.exists():
+        try:
+            existing = json.loads(status_path.read_text(encoding="utf-8"))
+            if isinstance(existing.get("color"), str) and existing["color"].startswith("#"):
+                color = existing["color"]
+        except (OSError, ValueError):
+            pass
+
+    payload = {
+        "state": state,
+        "currentTask": current_task,
+        "progress": max(0, min(100, int(progress))),
+        "color": color,
+        "updatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    try:
+        status_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
 
 
 def classify_by_type(file_path: Path) -> str:
@@ -128,15 +176,22 @@ def print_plan(root: Path, plan: List[Tuple[Path, Path]], mode: str) -> None:
         print(f"  {src.relative_to(root)}  ->  {dest.relative_to(root)}")
 
 
-def apply_plan(root: Path, plan: List[Tuple[Path, Path]], mode: str) -> int:
+def apply_plan(
+    root: Path,
+    plan: List[Tuple[Path, Path]],
+    mode: str,
+    bot_slug: Optional[str],
+) -> int:
     if not plan:
         print(f"No hay archivos para mover en: {root}")
+        write_bot_status(bot_slug, "done", f"{root.name} ya estaba ordenado", 100)
         return 0
 
     created_dirs: List[str] = []
     moves: List[Dict[str, str]] = []
+    total = len(plan)
 
-    for src, dest in plan:
+    for idx, (src, dest) in enumerate(plan, start=1):
         for parent in reversed(dest.parent.relative_to(root).parents):
             candidate = root / parent
             if candidate != root and not candidate.exists():
@@ -154,6 +209,13 @@ def apply_plan(root: Path, plan: List[Tuple[Path, Path]], mode: str) -> int:
                 "to": str(dest.relative_to(root)),
             }
         )
+        progress = 20 + int((idx / total) * 75)
+        write_bot_status(
+            bot_slug,
+            "working",
+            f"Clasificando archivos en {root.name} ({idx}/{total})...",
+            progress,
+        )
 
     manifest = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
@@ -167,20 +229,28 @@ def apply_plan(root: Path, plan: List[Tuple[Path, Path]], mode: str) -> int:
         encoding="utf-8",
     )
 
+    write_bot_status(
+        bot_slug,
+        "done",
+        f"Se ordenaron {len(moves)} archivos en {root.name}",
+        100,
+    )
     print(f"Listo: se movieron {len(moves)} archivos en {root}.")
     print(f"Manifiesto guardado en {manifest_path} (podés revertir con --undo).")
     return 0
 
 
-def undo_last_run(root: Path) -> int:
+def undo_last_run(root: Path, bot_slug: Optional[str]) -> int:
     manifest_path = root / MANIFEST_NAME
     if not manifest_path.exists():
         print(
             f"No se encontró {MANIFEST_NAME} en {root}. No hay nada para deshacer.",
             file=sys.stderr,
         )
+        write_bot_status(bot_slug, "idle", "Sin manifiesto para deshacer", 0)
         return 1
 
+    write_bot_status(bot_slug, "working", f"Revirtiendo cambios en {root.name}...", 40)
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     moves = data.get("moves", [])
     created_dirs = data.get("created_dirs", [])
@@ -207,6 +277,12 @@ def undo_last_run(root: Path) -> int:
                 pass
 
     manifest_path.unlink(missing_ok=True)
+    write_bot_status(
+        bot_slug,
+        "done",
+        f"Deshacer completo: {restored} archivos restaurados",
+        100,
+    )
     print(f"Deshacer completo: {restored} archivos restaurados, {skipped} omitidos.")
     return 0
 
@@ -230,6 +306,11 @@ def parse_args() -> argparse.Namespace:
         "--recursive",
         action="store_true",
         help="Incluye subcarpetas al escanear (desactivado por defecto).",
+    )
+    parser.add_argument(
+        "--bot",
+        default=os.getenv("ANTIGRAVITY_BOT_SLUG"),
+        help="Slug del bot para reportar estado en bots/<slug>/status.json.",
     )
     action_group = parser.add_mutually_exclusive_group()
     action_group.add_argument(
@@ -260,16 +341,26 @@ def main() -> int:
         return 1
 
     if args.undo:
-        return undo_last_run(root)
+        return undo_last_run(root, bot_slug=args.bot)
 
+    write_bot_status(args.bot, "working", f"Escaneando {root.name}...", 15)
     plan = build_plan(root, mode=args.mode, recursive=args.recursive)
+
     if args.apply:
-        return apply_plan(root, plan, mode=args.mode)
+        return apply_plan(root, plan, mode=args.mode, bot_slug=args.bot)
 
     print_plan(root, plan, mode=args.mode)
     if plan:
+        write_bot_status(
+            args.bot,
+            "waiting_approval",
+            f"Esperando confirmación para mover {len(plan)} archivos en {root.name}",
+            50,
+        )
         print("\nModo vista previa (--dry-run): no se movió ningún archivo.")
         print("Para aplicar los cambios, volvé a ejecutar con --apply tras confirmación.")
+    else:
+        write_bot_status(args.bot, "done", f"{root.name} ya está ordenado", 100)
     return 0
 
 

@@ -1,5 +1,6 @@
-# Dependencias opcionales para la skill gestion-gmail
+# Dependencias opcionales para skills externas (Gmail y generador de Excel)
 # Nota: la skill ordenar-carpetas solo usa la biblioteca estándar de Python.
+openpyxl>=3.1.0,<4.0.0
 google-api-python-client>=2.150.0,<3.0.0
 google-auth-httplib2>=0.2.0,<1.0.0
 google-auth-oauthlib>=1.2.0,<2.0.0

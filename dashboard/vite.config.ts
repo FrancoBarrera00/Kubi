@@ -1,0 +1,780 @@
+import { defineConfig, type Plugin } from 'vite';
+import react from '@vitejs/plugin-react';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { handleChatApiRequest } from './server/chatApi';
+
+const PALETTE = [
+  '#38BDF8',
+  '#8B5CF6',
+  '#F43F5E',
+  '#10B981',
+  '#F59E0B',
+  '#6366F1',
+  '#EC4899',
+  '#14B8A6',
+];
+
+const SHAPES = ['circle', 'squircle', 'triangle', 'cloud', 'drop', 'hexagon'] as const;
+const VALID_SHAPES = new Set<string>(SHAPES);
+const VALID_ACCESSORIES = new Set<string>(['none', 'glasses', 'cap', 'badge']);
+
+const TOY_BODY_TYPES = [
+  'organicCube',
+  'owlCapsule',
+  'androidChubby',
+  'flameDrop',
+  'hoodedSphere',
+  'bentoFolder',
+] as const;
+const TOY_FACE_STYLES = [
+  'architectSpecs',
+  'owlAnalytical',
+  'ledVisor',
+  'sparkleBlush',
+  'scannerMonocle',
+  'curiousBento',
+] as const;
+const TOY_HEAD_ACCESSORIES = [
+  'techVisorBadge',
+  'compassAntenna',
+  'chestCoreHalo',
+  'studioHeadphones',
+  'twinAtomRings',
+  'articulatedTab',
+] as const;
+const TOY_FLOATING_PROPS = [
+  'holoBarChart',
+  'holoCoinRing',
+  'orbitalDataPod',
+  'sparkStarTrail',
+  'scannerProbe',
+  'sortedMicroCubes',
+] as const;
+
+const VALID_TOY_BODIES = new Set<string>(TOY_BODY_TYPES);
+const VALID_TOY_FACES = new Set<string>(TOY_FACE_STYLES);
+const VALID_TOY_ACCESSORIES = new Set<string>(TOY_HEAD_ACCESSORIES);
+const VALID_TOY_PROPS = new Set<string>(TOY_FLOATING_PROPS);
+
+const PRESET_SIGNATURES = new Set<string>([
+  'organicCube|architectSpecs|techVisorBadge|holoBarChart',
+  'owlCapsule|owlAnalytical|compassAntenna|holoCoinRing',
+  'androidChubby|ledVisor|chestCoreHalo|orbitalDataPod',
+  'flameDrop|sparkleBlush|studioHeadphones|sparkStarTrail',
+  'hoodedSphere|scannerMonocle|twinAtomRings|scannerProbe',
+  'bentoFolder|curiousBento|articulatedTab|sortedMicroCubes',
+]);
+
+function slugifyName(name: string): string {
+  const clean = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  return clean || `bot-${Date.now().toString(36)}`;
+}
+
+async function pickUniqueToyVisual(
+  botsDir: string,
+  slug: string,
+  requested?: {
+    bodyType?: string;
+    faceStyle?: string;
+    headAccessory?: string;
+    floatingProp?: string;
+  }
+) {
+  const usedSignatures = new Set<string>(PRESET_SIGNATURES);
+  const usedBodyAcc = new Set<string>([
+    'organicCube|techVisorBadge',
+    'owlCapsule|compassAntenna',
+    'androidChubby|chestCoreHalo',
+    'flameDrop|studioHeadphones',
+    'hoodedSphere|twinAtomRings',
+    'bentoFolder|articulatedTab',
+  ]);
+
+  try {
+    const entries = await fs.readdir(botsDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      try {
+        const raw = JSON.parse(
+          await fs.readFile(path.join(botsDir, entry.name, 'status.json'), 'utf-8')
+        ) as Record<string, unknown>;
+        if (
+          typeof raw.bodyType === 'string' &&
+          typeof raw.faceStyle === 'string' &&
+          typeof raw.headAccessory === 'string' &&
+          typeof raw.floatingProp === 'string'
+        ) {
+          usedSignatures.add(
+            `${raw.bodyType}|${raw.faceStyle}|${raw.headAccessory}|${raw.floatingProp}`
+          );
+          usedBodyAcc.add(`${raw.bodyType}|${raw.headAccessory}`);
+        }
+      } catch {
+        // Ignorar status.json faltante
+      }
+    }
+  } catch {
+    // Ignorar error de lectura
+  }
+
+  const fixedBody =
+    requested?.bodyType && VALID_TOY_BODIES.has(requested.bodyType)
+      ? requested.bodyType
+      : undefined;
+  const fixedFace =
+    requested?.faceStyle && VALID_TOY_FACES.has(requested.faceStyle)
+      ? requested.faceStyle
+      : undefined;
+  const fixedAcc =
+    requested?.headAccessory && VALID_TOY_ACCESSORIES.has(requested.headAccessory)
+      ? requested.headAccessory
+      : undefined;
+  const fixedProp =
+    requested?.floatingProp && VALID_TOY_PROPS.has(requested.floatingProp)
+      ? requested.floatingProp
+      : undefined;
+
+  const baseHash = hashSlug(slug);
+
+  // Intentar primero combinaciones donde ni (bodyType, headAccessory) se repitan
+  for (let attempt = 0; attempt < 64; attempt += 1) {
+    const h = (baseHash + attempt * 2654435761) >>> 0;
+    const bodyType = fixedBody ?? TOY_BODY_TYPES[h % TOY_BODY_TYPES.length];
+    const faceStyle = fixedFace ?? TOY_FACE_STYLES[((h >>> 3) + attempt + 1) % TOY_FACE_STYLES.length];
+    const headAccessory =
+      fixedAcc ?? TOY_HEAD_ACCESSORIES[((h >>> 6) + attempt + 2) % TOY_HEAD_ACCESSORIES.length];
+    const floatingProp =
+      fixedProp ?? TOY_FLOATING_PROPS[((h >>> 9) + attempt + 3) % TOY_FLOATING_PROPS.length];
+
+    const sig = `${bodyType}|${faceStyle}|${headAccessory}|${floatingProp}`;
+    const bodyAccKey = `${bodyType}|${headAccessory}`;
+    if (!usedSignatures.has(sig) && (attempt > 24 || !usedBodyAcc.has(bodyAccKey))) {
+      return { bodyType, faceStyle, headAccessory, floatingProp };
+    }
+  }
+
+  return {
+    bodyType: fixedBody ?? TOY_BODY_TYPES[baseHash % TOY_BODY_TYPES.length],
+    faceStyle: fixedFace ?? TOY_FACE_STYLES[(baseHash + 1) % TOY_FACE_STYLES.length],
+    headAccessory:
+      fixedAcc ?? TOY_HEAD_ACCESSORIES[(baseHash + 2) % TOY_HEAD_ACCESSORIES.length],
+    floatingProp: fixedProp ?? TOY_FLOATING_PROPS[(baseHash + 3) % TOY_FLOATING_PROPS.length],
+  };
+}
+
+const KNOWN_COLORS: Record<string, string> = {
+  'asistente-personal': '#38BDF8',
+  'investigador-grokar': '#7C3AED',
+  'creador-contenido': '#F43F5E',
+  raul: '#10B981',
+  jose: '#F59E0B',
+  'organizador-descargas': '#EC4899',
+};
+
+const KNOWN_SHAPES: Record<string, string> = {
+  'asistente-personal': 'circle',
+  'investigador-grokar': 'drop',
+  'creador-contenido': 'triangle',
+  raul: 'cloud',
+  jose: 'hexagon',
+  'organizador-descargas': 'squircle',
+};
+
+const KNOWN_ACCESSORIES: Record<string, string> = {
+  raul: 'cap',
+  jose: 'glasses',
+};
+
+const VALID_STATES = new Set([
+  'idle',
+  'thinking',
+  'working',
+  'waiting_approval',
+  'done',
+]);
+
+const DELIVERABLE_EXTENSIONS = new Set(['.xlsx', '.md', '.csv', '.pdf']);
+
+function hashSlug(slug: string): number {
+  let hash = 0;
+  for (let i = 0; i < slug.length; i += 1) {
+    hash = (hash * 31 + slug.charCodeAt(i)) >>> 0;
+  }
+  return hash;
+}
+
+function pickColor(slug: string): string {
+  if (KNOWN_COLORS[slug]) return KNOWN_COLORS[slug];
+  return PALETTE[hashSlug(slug) % PALETTE.length];
+}
+
+function pickShape(slug: string): string {
+  if (KNOWN_SHAPES[slug]) return KNOWN_SHAPES[slug];
+  return SHAPES[hashSlug(slug) % SHAPES.length];
+}
+
+function pickAccessory(slug: string): string {
+  return KNOWN_ACCESSORIES[slug] ?? 'none';
+}
+
+function titleFromSlug(slug: string): string {
+  return slug
+    .split('-')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+function parseAgentsMd(markdown: string, slug: string) {
+  const titleMatch = markdown.match(/^#\s+(?:Bot:\s*)?(.+)$/m);
+  const name = titleMatch ? titleMatch[1].trim() : titleFromSlug(slug);
+
+  const roleSection = markdown.match(/##\s+Rol[^\n]*\n+([^\n#]+)/i);
+  const role = roleSection
+    ? roleSection[1].replace(/\*\*/g, '').trim()
+    : 'Bot autónomo especializado';
+
+  const skillMatches = [
+    ...markdown.matchAll(/\.agents\/skills\/([a-z0-9-_]+)\/SKILL\.md/gi),
+  ];
+  const skills = Array.from(new Set(skillMatches.map((m) => m[1])));
+
+  return { name, role, skills };
+}
+
+function formatArs(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '$0';
+  return `$${Math.round(value).toLocaleString('es-AR')}`;
+}
+
+async function readPipelineEvents(botsDir: string) {
+  const eventsPath = path.join(botsDir, 'pipeline_events.json');
+  try {
+    const text = await fs.readFile(eventsPath, 'utf-8');
+    const parsed = JSON.parse(text) as { events?: unknown[] };
+    return Array.isArray(parsed.events) ? parsed.events.slice(-25) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function readBotsAndFiles(repoRoot: string, botsDir: string) {
+  let entries;
+  try {
+    entries = await fs.readdir(botsDir, { withFileTypes: true });
+  } catch {
+    return { bots: [], readyFiles: [] };
+  }
+
+  const botDirs = entries
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const readyFiles: Array<{
+    botSlug: string;
+    botName: string;
+    fileName: string;
+    relativePath: string;
+    extension: string;
+    summary?: string;
+    updatedAt: string;
+    mtimeMs: number;
+  }> = [];
+
+  const bots = await Promise.all(
+    botDirs.map(async (dir) => {
+      const slug = dir.name;
+      const botPath = path.join(botsDir, slug);
+
+      let agentsMd = '';
+      try {
+        agentsMd = await fs.readFile(path.join(botPath, 'AGENTS.md'), 'utf-8');
+      } catch {
+        agentsMd = '';
+      }
+      const { name, role, skills } = parseAgentsMd(agentsMd, slug);
+
+      let memoria = '';
+      try {
+        memoria = await fs.readFile(path.join(botPath, 'memoria.md'), 'utf-8');
+      } catch {
+        memoria = '# Memoria\n\n(Todavía no hay memoria guardada para este bot.)';
+      }
+
+      let avatarUrl: string | null = null;
+      try {
+        await fs.access(path.join(botPath, 'avatar.png'));
+        avatarUrl = `/api/avatar/${encodeURIComponent(slug)}`;
+      } catch {
+        avatarUrl = null;
+      }
+
+      let rawStatus: Record<string, unknown> = {};
+      try {
+        const statusText = await fs.readFile(path.join(botPath, 'status.json'), 'utf-8');
+        rawStatus = JSON.parse(statusText) as Record<string, unknown>;
+      } catch {
+        rawStatus = {};
+      }
+
+      const rawState = typeof rawStatus.state === 'string' ? rawStatus.state : 'idle';
+      const state = VALID_STATES.has(rawState) ? rawState : 'idle';
+      const currentTask =
+        typeof rawStatus.currentTask === 'string' && rawStatus.currentTask.trim()
+          ? rawStatus.currentTask.trim()
+          : 'En espera de instrucciones';
+      const progress =
+        typeof rawStatus.progress === 'number' && Number.isFinite(rawStatus.progress)
+          ? Math.max(0, Math.min(100, Math.round(rawStatus.progress)))
+          : 0;
+      const color =
+        typeof rawStatus.color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(rawStatus.color)
+          ? rawStatus.color
+          : pickColor(slug);
+      const shape =
+        typeof rawStatus.shape === 'string' && VALID_SHAPES.has(rawStatus.shape)
+          ? rawStatus.shape
+          : pickShape(slug);
+      const accessory =
+        typeof rawStatus.accessory === 'string' && VALID_ACCESSORIES.has(rawStatus.accessory)
+          ? rawStatus.accessory
+          : pickAccessory(slug);
+      const bodyType =
+        typeof rawStatus.bodyType === 'string' && VALID_TOY_BODIES.has(rawStatus.bodyType)
+          ? rawStatus.bodyType
+          : undefined;
+      const faceStyle =
+        typeof rawStatus.faceStyle === 'string' && VALID_TOY_FACES.has(rawStatus.faceStyle)
+          ? rawStatus.faceStyle
+          : undefined;
+      const headAccessory =
+        typeof rawStatus.headAccessory === 'string' &&
+        VALID_TOY_ACCESSORIES.has(rawStatus.headAccessory)
+          ? rawStatus.headAccessory
+          : undefined;
+      const floatingProp =
+        typeof rawStatus.floatingProp === 'string' &&
+        VALID_TOY_PROPS.has(rawStatus.floatingProp)
+          ? rawStatus.floatingProp
+          : undefined;
+      const updatedAt =
+        typeof rawStatus.updatedAt === 'string' ? rawStatus.updatedAt : null;
+
+      let balanceSummary: string | undefined;
+      try {
+        const balRaw = await fs.readFile(
+          path.join(botPath, 'workspace', 'ultimo_balance.json'),
+          'utf-8'
+        );
+        const bal = JSON.parse(balRaw) as Record<string, unknown>;
+        balanceSummary = `Sueldo: ${formatArs(bal.sueldo)} · Gastos: ${formatArs(
+          bal.gastos_totales
+        )} · Sobrante: ${formatArs(bal.sobrante_mensual)}`;
+      } catch {
+        balanceSummary = undefined;
+      }
+
+      let workspaceFiles: Array<{ name: string; updatedAt: string }> = [];
+      try {
+        const wsPath = path.join(botPath, 'workspace');
+        const wsEntries = await fs.readdir(wsPath, { withFileTypes: true });
+        const fileStats = await Promise.all(
+          wsEntries
+            .filter((e) => e.isFile() && e.name !== '.gitkeep' && !e.name.startsWith('.'))
+            .map(async (e) => {
+              const full = path.join(wsPath, e.name);
+              const stat = await fs.stat(full);
+              return {
+                name: e.name,
+                full,
+                mtimeMs: stat.mtimeMs,
+                updatedAt: stat.mtime.toISOString(),
+              };
+            })
+        );
+
+        for (const f of fileStats) {
+          const ext = path.extname(f.name).toLowerCase();
+          if (DELIVERABLE_EXTENSIONS.has(ext)) {
+            const rel = path.relative(repoRoot, f.full).replace(/\\/g, '/');
+            readyFiles.push({
+              botSlug: slug,
+              botName: name,
+              fileName: f.name,
+              relativePath: rel,
+              extension: ext.replace('.', '').toUpperCase(),
+              summary: ext === '.xlsx' ? balanceSummary : undefined,
+              updatedAt: f.updatedAt,
+              mtimeMs: f.mtimeMs,
+            });
+          }
+        }
+
+        workspaceFiles = fileStats
+          .sort((a, b) => b.mtimeMs - a.mtimeMs)
+          .slice(0, 8)
+          .map(({ name: fileName, updatedAt: fileUpdatedAt }) => ({
+            name: fileName,
+            updatedAt: fileUpdatedAt,
+          }));
+      } catch {
+        workspaceFiles = [];
+      }
+
+      return {
+        slug,
+        name,
+        role,
+        skills,
+        memoria,
+        avatarUrl,
+        workspaceFiles,
+        status: {
+          state,
+          currentTask,
+          progress,
+          color,
+          shape,
+          accessory,
+          ...(bodyType ? { bodyType } : {}),
+          ...(faceStyle ? { faceStyle } : {}),
+          ...(headAccessory ? { headAccessory } : {}),
+          ...(floatingProp ? { floatingProp } : {}),
+          updatedAt,
+        },
+      };
+    })
+  );
+
+  const sortedReadyFiles = readyFiles
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, 12)
+    .map(({ mtimeMs: _ignored, ...rest }) => rest);
+
+  return { bots, readyFiles: sortedReadyFiles };
+}
+
+function isInsideDir(baseDir: string, candidate: string): boolean {
+  const rel = path.relative(baseDir, candidate);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  if (chunks.length === 0) return {};
+  return JSON.parse(Buffer.concat(chunks).toString('utf-8')) as Record<string, unknown>;
+}
+
+function openFolderInOs(folderPath: string): void {
+  if (process.platform === 'win32') {
+    spawn('explorer.exe', [folderPath], { detached: true, stdio: 'ignore' }).unref();
+  } else if (process.platform === 'darwin') {
+    spawn('open', [folderPath], { detached: true, stdio: 'ignore' }).unref();
+  } else {
+    spawn('xdg-open', [folderPath], { detached: true, stdio: 'ignore' }).unref();
+  }
+}
+
+function botsLiveApiPlugin(): Plugin {
+  const repoRoot = path.resolve(__dirname, '..');
+  const botsDir = path.join(repoRoot, 'bots');
+
+  const middleware = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    next: () => void
+  ) => {
+    const rawUrl = req.url ?? '';
+    if (!rawUrl.startsWith('/api/')) {
+      next();
+      return;
+    }
+
+    const urlObj = new URL(rawUrl, 'http://localhost');
+
+    try {
+      const handledByChat = await handleChatApiRequest(
+        req,
+        res,
+        urlObj,
+        repoRoot,
+        botsDir
+      );
+      if (handledByChat) return;
+
+      // POST /api/bots (Crear bot nuevo con AGENTS.md especializado y Designer Toy 3D único)
+      if (urlObj.pathname === '/api/bots' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        const role = typeof body.role === 'string' ? body.role.trim() : '';
+        const personality =
+          typeof body.personality === 'string' && body.personality.trim()
+            ? body.personality.trim()
+            : 'Cercana, clara y profesional en español rioplatense.';
+        const rawColor = typeof body.color === 'string' ? body.color.trim() : '';
+        const color = /^#[0-9A-Fa-f]{6}$/.test(rawColor) ? rawColor.toUpperCase() : '#6366F1';
+
+        if (!name || !role) {
+          res.statusCode = 400;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ error: 'El nombre y el rol del bot son obligatorios.' }));
+          return;
+        }
+
+        let slug = slugifyName(name);
+        let suffix = 2;
+        while (true) {
+          try {
+            await fs.access(path.join(botsDir, slug));
+            slug = `${slugifyName(name)}-${suffix}`;
+            suffix += 1;
+          } catch {
+            break;
+          }
+        }
+
+        const botPath = path.resolve(botsDir, slug);
+        if (!isInsideDir(botsDir, botPath)) {
+          res.statusCode = 403;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ error: 'Nombre de bot inválido.' }));
+          return;
+        }
+
+        const visual = await pickUniqueToyVisual(botsDir, slug, {
+          bodyType: typeof body.bodyType === 'string' ? body.bodyType : undefined,
+          faceStyle: typeof body.faceStyle === 'string' ? body.faceStyle : undefined,
+          headAccessory: typeof body.headAccessory === 'string' ? body.headAccessory : undefined,
+          floatingProp: typeof body.floatingProp === 'string' ? body.floatingProp : undefined,
+        });
+
+        await fs.mkdir(path.join(botPath, 'workspace'), { recursive: true });
+
+        const agentsContent = [
+          `# Bot: ${name}`,
+          '',
+          '## Rol y Especialidad',
+          `Sos **${name}**, especialista dedicado a: ${role}`,
+          '',
+          '## Personalidad y Tono',
+          `- ${personality}`,
+          '- Respondé siempre en personaje, priorizando soluciones concretas, claras y accionables en tu especialidad.',
+          '- Cuando corresponda, estructurá tus respuestas con listas, pasos concretos o tablas Markdown fáciles de leer.',
+          '',
+          '## Misión y Tareas Principales',
+          `- Ejecutar con rigor todo lo relacionado con: ${role}`,
+          '- Pedir únicamente la información mínima necesaria si falta contexto clave antes de entregar resultados finales.',
+          '- Guardar preferencias y decisiones importantes del usuario en `memoria.md` usando la herramienta `guardar_memoria`.',
+          '',
+          '## Skills Habilitadas',
+          '- `.agents/skills/memoria-persistente/SKILL.md`',
+          '',
+          '## Espacio de Trabajo',
+          `- Carpeta de trabajo exclusiva: \`bots/${slug}/workspace/\``,
+          '',
+          '## Regla de Seguridad Global',
+          '- Nunca envíes correos, borres archivos, ejecutes comandos destructivos ni muevas archivos sin mostrar vista previa y recibir confirmación explícita (`"dale"` o `"confirmar"`).',
+          '- Nunca guardes contraseñas, API keys ni tokens en `memoria.md`.',
+          '',
+        ].join('\n');
+
+        const memoriaContent = [
+          `# Memoria del Bot: ${name}`,
+          '',
+          '## Preferencias del usuario',
+          '- (Sin preferencias registradas todavía.)',
+          '',
+          '## Contexto activo',
+          `- Especialidad configurada: ${role}`,
+          '',
+          '## Aprendizajes y decisiones',
+          '- (Sin registros todavía.)',
+          '',
+          '## Pendientes',
+          '- (Sin pendientes.)',
+          '',
+        ].join('\n');
+
+        const statusContent = {
+          state: 'idle',
+          currentTask: 'En espera de instrucciones',
+          progress: 0,
+          color,
+          shape: pickShape(slug),
+          accessory: 'none',
+          bodyType: visual.bodyType,
+          faceStyle: visual.faceStyle,
+          headAccessory: visual.headAccessory,
+          floatingProp: visual.floatingProp,
+          updatedAt: new Date().toISOString(),
+        };
+
+        await Promise.all([
+          fs.writeFile(path.join(botPath, 'AGENTS.md'), agentsContent, 'utf-8'),
+          fs.writeFile(path.join(botPath, 'memoria.md'), memoriaContent, 'utf-8'),
+          fs.writeFile(
+            path.join(botPath, 'status.json'),
+            JSON.stringify(statusContent, null, 2),
+            'utf-8'
+          ),
+          fs.writeFile(path.join(botPath, 'workspace', '.gitkeep'), '', 'utf-8'),
+        ]);
+
+        const { bots } = await readBotsAndFiles(repoRoot, botsDir);
+        const createdBot = bots.find((b) => b.slug === slug);
+
+        res.statusCode = 201;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify({ ok: true, slug, bot: createdBot }));
+        return;
+      }
+
+      // GET /api/bots
+      if (urlObj.pathname === '/api/bots' && req.method === 'GET') {
+        const [{ bots, readyFiles }, events] = await Promise.all([
+          readBotsAndFiles(repoRoot, botsDir),
+          readPipelineEvents(botsDir),
+        ]);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(
+          JSON.stringify({
+            bots,
+            events,
+            readyFiles,
+            timestamp: new Date().toISOString(),
+          })
+        );
+        return;
+      }
+
+      // GET /api/avatar/:slug
+      if (urlObj.pathname.startsWith('/api/avatar/') && req.method === 'GET') {
+        const slug = decodeURIComponent(urlObj.pathname.replace('/api/avatar/', ''));
+        if (!/^[a-z0-9-_]+$/i.test(slug)) {
+          res.statusCode = 400;
+          res.end('Invalid slug');
+          return;
+        }
+        const avatarPath = path.resolve(botsDir, slug, 'avatar.png');
+        if (!isInsideDir(botsDir, avatarPath)) {
+          res.statusCode = 403;
+          res.end('Forbidden');
+          return;
+        }
+        const bytes = await fs.readFile(avatarPath);
+        const isJpeg = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8;
+        res.statusCode = 200;
+        res.setHeader('Content-Type', isJpeg ? 'image/jpeg' : 'image/png');
+        res.setHeader('Cache-Control', 'public, max-age=60');
+        res.end(bytes);
+        return;
+      }
+
+      // POST /api/open-folder
+      if (urlObj.pathname === '/api/open-folder' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const relPath = typeof body.relativePath === 'string' ? body.relativePath : '';
+        const target = path.resolve(repoRoot, relPath);
+        if (!isInsideDir(botsDir, target)) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ error: 'Ruta fuera de bots/' }));
+          return;
+        }
+        const stat = await fs.stat(target);
+        const folderToOpen = stat.isDirectory() ? target : path.dirname(target);
+        openFolderInOs(folderToOpen);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ ok: true, opened: folderToOpen }));
+        return;
+      }
+
+      // GET /api/file-preview?path=...
+      if (urlObj.pathname === '/api/file-preview' && req.method === 'GET') {
+        const relPath = urlObj.searchParams.get('path') ?? '';
+        const target = path.resolve(repoRoot, relPath);
+        if (!isInsideDir(botsDir, target)) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ error: 'Ruta fuera de bots/' }));
+          return;
+        }
+        const ext = path.extname(target).toLowerCase();
+        let content = '';
+        if (ext === '.xlsx') {
+          const balancePath = path.join(path.dirname(target), 'ultimo_balance.json');
+          try {
+            const bal = JSON.parse(await fs.readFile(balancePath, 'utf-8')) as Record<
+              string,
+              unknown
+            >;
+            content = [
+              `Planilla Excel: ${path.basename(target)}`,
+              `Mes: ${String(bal.mes ?? '-')}`,
+              `-----------------------------------------`,
+              `Sueldo Neto:          ${formatArs(bal.sueldo)}`,
+              `Gastos Fijos:         ${formatArs(bal.gastos_fijos)}`,
+              `Gastos Variables:     ${formatArs(bal.gastos_variables)}`,
+              `Total Gastos:         ${formatArs(bal.gastos_totales)}`,
+              `Sobrante Invertible:  ${formatArs(bal.sobrante_mensual)} (${String(
+                bal.porcentaje_ahorro ?? 0
+              )}% de ahorro)`,
+              ``,
+              `Ubicación: ${relPath}`,
+            ].join('\n');
+          } catch {
+            content = `Archivo Excel listo en: ${relPath}\n(Hacé clic en "Abrir carpeta" para abrirlo en Microsoft Excel.)`;
+          }
+        } else {
+          content = await fs.readFile(target, 'utf-8');
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ fileName: path.basename(target), relativePath: relPath, content }));
+        return;
+      }
+
+      next();
+    } catch (error) {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(
+        JSON.stringify({
+          error: error instanceof Error ? error.message : 'Error interno en API local',
+        })
+      );
+    }
+  };
+
+  return {
+    name: 'bots-live-api',
+    configureServer(server) {
+      server.middlewares.use(middleware);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(middleware);
+    },
+  };
+}
+
+export default defineConfig({
+  plugins: [react(), botsLiveApiPlugin()],
+  server: {
+    port: 5173,
+    strictPort: false,
+  },
+});

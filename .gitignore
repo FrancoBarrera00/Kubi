@@ -1,9 +1,15 @@
-# Secretos y credenciales
+# Secretos y credenciales (NUNCA subir a GitHub)
 .env
+.env.local
 .env.*
+**/.env
+**/.env.local
+**/.env.*
 !.env.example
 credentials.json
+**/credentials.json
 token.json
+**/token.json
 *.pem
 *.key
 
@@ -18,16 +24,29 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 
-# Ignorar bots personales nuevos (solo mantener los 3 bots de ejemplo iniciales)
+# Ignorar bots privados/personalizados creados por el usuario
+# (dejar visibles en la plantilla pública únicamente los 6 bots base de ejemplo)
 bots/*
 !bots/asistente-personal/
-!bots/investigador-grokar/
 !bots/creador-contenido/
+!bots/investigador-grokar/
+!bots/organizador-descargas/
+!bots/raul/
+!bots/jose/
 
-# Ignorar memorias personales y archivos generados dentro del workspace de cada bot
+# Ignorar memorias personales, estados locales, historiales de chat y archivos de trabajo
 **/memoria.md
-bots/*/workspace/*
-!bots/*/workspace/.gitkeep
+**/status.json
+**/chat_history.json
+bots/team_chat_history.json
+bots/pipeline_events.json
+**/workspace/*
+!**/.gitkeep
+
+# Dashboard 3D (dependencias y compilados locales)
+dashboard/node_modules/
+dashboard/dist/
+dashboard/.vite/
 
 # Manifiestos locales de deshacer del organizador de carpetas
 .organizador_undo.json

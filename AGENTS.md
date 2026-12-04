@@ -17,6 +17,31 @@ Además, **nunca** guardes contraseñas, API keys, tokens ni contenido de `crede
 
 ---
 
+## Protocolo de Estado en Tiempo Real (`status.json`)
+
+Cada bot debe mantener actualizado el archivo `bots/<slug>/status.json` (ignorado por Git) para que el **Monitor Visual 3D** (`npm run monitor`) muestre su actividad en vivo:
+
+```json
+{
+  "state": "idle",
+  "currentTask": "En espera de instrucciones",
+  "progress": 0,
+  "color": "#38BDF8",
+  "updatedAt": "2026-12-03T23:33:05-03:00"
+}
+```
+
+- **Valores válidos de `state`:** `"idle"` | `"thinking"` | `"working"` | `"waiting_approval"` | `"done"`.
+- **Cuándo actualizarlo:**
+  - Al empezar a analizar un pedido: `state: "thinking"`, `progress: 10`.
+  - Al ejecutar pasos o scripts: `state: "working"`, `progress: 25..90` (y al correr `organizador.py` o `gmail_cliente.py`, pasá siempre `--bot <slug>` para que actualicen `status.json` automáticamente).
+  - Al pedir confirmación (`"dale"` / `"confirmar"`): `state: "waiting_approval"`, `progress: 50`.
+  - Al terminar una tarea: `state: "done"`, `progress: 100`.
+  - Al quedar en reposo o cerrar sesión: `state: "idle"`, `progress: 0`.
+- **Color del pelaje (`color`):** Asigná un color hexadecimal distintivo al crear cada bot (ej. `#38BDF8`, `#A855F7`, `#F43F5E`, `#10B981`, `#F59E0B`, `#6366F1`, `#EC4899`, `#14B8A6`) y conservalo en sus actualizaciones.
+
+---
+
 ## Modo 1: Activar un bot existente
 
 Cuando el usuario pida usar un bot (ejemplos: *"Activá el bot asistente"*, *"Usá el bot investigador"*, *"Pasame con el creador de contenido"* o *"¿Qué bots tengo?"*):
@@ -55,10 +80,50 @@ Con las respuestas del usuario, creá automáticamente la carpeta `bots/<slug-de
    - Espacio de trabajo (`bots/<slug-del-bot>/workspace/`).
    - Recordatorio de la Regla de Seguridad Global.
 2. `bots/<slug-del-bot>/memoria.md` inicializado con las secciones estándar (`Preferencias del usuario`, `Contexto activo`, `Aprendizajes y decisiones`, `Pendientes`).
-3. `bots/<slug-del-bot>/workspace/.gitkeep` (archivo vacío para mantener la carpeta en Git mientras su contenido personal queda ignorado por `.gitignore`).
+3. `bots/<slug-del-bot>/status.json` inicializado en `"idle"` con un color hexadecimal distintivo para su pelaje en el Monitor 3D.
+4. `bots/<slug-del-bot>/workspace/.gitkeep` (archivo vacío para mantener la carpeta en Git mientras su contenido personal queda ignorado por `.gitignore`).
 
 ### Paso 3 — Activar o dejar listo
 Mostrá un resumen breve de los archivos creados y preguntá si quiere activarlo ahora mismo.
+
+---
+
+## Modo 3: Colaboración Multi-Bot y Monitor Visual en Vivo
+
+Cuando el usuario pida que dos o más bots trabajen juntos (ejemplo: *"Quiero que Raúl y José armen mi Excel de gastos y vean en qué invertir lo que sobra"*):
+
+1. **Auto-apertura del Monitor Local (`http://localhost:5173`):**
+   - Verificá si el puerto `5173` ya está escuchando. Si no está levantado, iniciá `npm run monitor` en segundo plano (daemon) para que se abra automáticamente en el navegador y el usuario pueda ver el trabajo en vivo.
+2. **Feed de Mensajes y Transferencias en Vivo (`bots/pipeline_events.json`):**
+   - Registrá cada hito en `bots/pipeline_events.json` (ignorado por Git) con este formato para que el Monitor 3D muestre las burbujas de diálogo, anime el archivo `.xlsx` viajando entre esferas y lo deposite en la bandeja de **Archivos Listos**:
+   ```json
+   {
+     "events": [
+       {
+         "id": "evt-1",
+         "type": "message",
+         "from": "usuario",
+         "to": "raul",
+         "text": "Armá panel Excel con sueldo y gastos del mes",
+         "timestamp": "2026-12-03T23:45:00-03:00"
+       },
+       {
+         "id": "evt-2",
+         "type": "file_transfer",
+         "from": "raul",
+         "to": "jose",
+         "text": "Te paso el Excel listo; sobrante disponible para analizar inversiones rumbo a 2027",
+         "fileName": "Panel_Gastos_2026-12.xlsx",
+         "filePath": "bots/raul/workspace/Panel_Gastos_2026-12.xlsx",
+         "summary": "Sobrante invertible listo",
+         "timestamp": "2026-12-03T23:45:20-03:00"
+       }
+     ]
+   }
+   ```
+   - Valores de `type`: `"message"` (diálogo), `"file_transfer"` (anima el archivo viajando en 3D desde `from` hasta `to`) y `"file_ready"` (entrega final a la bandeja).
+3. **Actualización sincronizada de `status.json`:**
+   - Mientras el primer bot trabaja (`working`), actualizá su `status.json`; al transferir el archivo, pasalo a `done` y activá el siguiente bot (`thinking` → `working` → `done`).
 
 ---
 
@@ -68,4 +133,5 @@ Todos los bots pueden usar estas skills leyendo primero su `SKILL.md`:
 
 - `ordenar-carpetas` (`.agents/skills/ordenar-carpetas/SKILL.md`): Escanea carpetas, genera vista previa `--dry-run`, ordena por tipo o fecha y permite deshacer con `--undo`.
 - `gestion-gmail` (`.agents/skills/gestion-gmail/SKILL.md`): Lista correos no leídos, crea borradores seguros y envía solo tras confirmación explícita.
+- `generar-excel-gastos` (`.agents/skills/generar-excel-gastos/SKILL.md`): Genera `Panel_Gastos_YYYY-MM.xlsx` ejecutivo con fórmulas dinámicas, gráfico nativo y `ultimo_balance.json`.
 - `memoria-persistente` (`.agents/skills/memoria-persistente/SKILL.md`): Protocolo estándar para leer y actualizar `memoria.md` de cada bot sin guardar datos sensibles.
