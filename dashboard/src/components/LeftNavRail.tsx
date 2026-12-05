@@ -1,12 +1,19 @@
+import { useEffect, useState } from 'react';
 import {
   Plus,
+  MoreHorizontal,
+  Pencil,
+  Trash2,
   Orbit,
   MessageSquare,
   KeyRound,
   Sparkles,
+  PanelLeftClose,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { STATE_META, type BotInfo, type TeamConfig } from '../types';
-import { getReadableAccentColor } from '../utils/colorContrast';
+import { getReadableAccentColor, type ThemeMode } from '../utils/colorContrast';
 import { formatModelDisplayName } from '../utils/geminiStorage';
 import { BotAvatar, TeamBotAvatar } from './BotAvatar';
 
@@ -21,15 +28,30 @@ interface LeftNavRailProps {
   chatMode: ChatMode;
   viewMode: MainViewMode;
   collapsed?: boolean;
+  theme: ThemeMode;
   apiKeyConfigured: boolean;
   geminiModel?: string;
   connected: boolean;
   onSelectBot: (slug: string) => void;
   onSelectTeam: (teamId: string) => void;
   onToggleSwarm: () => void;
+  onCollapseSidebar: () => void;
+  onToggleTheme: () => void;
   onOpenCreateBot: () => void;
   onOpenCreateTeam: () => void;
   onOpenApiKey: () => void;
+  onEditBot?: (slug: string) => void;
+  onDeleteBot?: (slug: string) => void;
+  onEditTeam?: (teamId: string) => void;
+  onDeleteTeam?: (teamId: string) => void;
+}
+
+interface RowMenuState {
+  kind: 'bot' | 'team';
+  id: string;
+  canDelete: boolean;
+  top: number;
+  left: number;
 }
 
 export function LeftNavRail({
@@ -40,23 +62,69 @@ export function LeftNavRail({
   chatMode,
   viewMode,
   collapsed = false,
+  theme,
   apiKeyConfigured,
   geminiModel,
   connected,
   onSelectBot,
   onSelectTeam,
   onToggleSwarm,
+  onCollapseSidebar,
+  onToggleTheme,
   onOpenCreateBot,
   onOpenCreateTeam,
   onOpenApiKey,
+  onEditBot,
+  onDeleteBot,
+  onEditTeam,
+  onDeleteTeam,
 }: LeftNavRailProps) {
+  const [menu, setMenu] = useState<RowMenuState | null>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('resize', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menu]);
+
+  const openMenu = (
+    e: React.MouseEvent<HTMLButtonElement>,
+    kind: 'bot' | 'team',
+    id: string,
+    canDelete: boolean
+  ) => {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    setMenu((prev) =>
+      prev && prev.kind === kind && prev.id === id
+        ? null
+        : {
+            kind,
+            id,
+            canDelete,
+            top: Math.min(rect.bottom + 4, window.innerHeight - 96),
+            left: Math.max(8, rect.right - 160),
+          }
+    );
+  };
+
   return (
     <aside
       className={`fb-sidebar ${collapsed ? 'is-collapsed' : ''}`}
       aria-label="Navegación principal de Kubo"
       aria-hidden={collapsed || undefined}
     >
-      {/* Marca Kubo e indicador de conexión */}
+      {/* Marca Kubo e indicador de conexión + botón colapsar sidebar */}
       <div className="fb-sidebar-brand">
         <div className="fb-brand-mark">
           <Sparkles size={15} />
@@ -68,6 +136,15 @@ export function LeftNavRail({
             {connected ? 'En línea · tiempo real' : 'Reconectando...'}
           </span>
         </div>
+        <button
+          type="button"
+          className="fb-sidebar-collapse-btn"
+          onClick={onCollapseSidebar}
+          title="Ocultar panel lateral"
+          aria-label="Ocultar panel lateral"
+        >
+          <PanelLeftClose size={15} />
+        </button>
       </div>
 
       {/* Lista principal de Especialistas + botón compacto "+" */}
@@ -97,11 +174,14 @@ export function LeftNavRail({
             bot.status.state === 'thinking' ||
             bot.status.state === 'waiting_approval';
 
-          const readable = getReadableAccentColor(bot.status.color);
+          const readable = getReadableAccentColor(bot.status.color, theme);
 
           return (
-            <button
+            <div
               key={bot.slug}
+              className={`fb-row-wrap ${menu?.kind === 'bot' && menu.id === bot.slug ? 'menu-open' : ''}`}
+            >
+            <button
               type="button"
               className={`fb-bot-row ${isActive ? 'active' : ''}`}
               style={
@@ -130,6 +210,19 @@ export function LeftNavRail({
                 </span>
               </span>
             </button>
+            {(onEditBot || onDeleteBot) && (
+              <button
+                type="button"
+                className="fb-row-more-btn"
+                aria-label={`Opciones de ${bot.name}`}
+                title="Opciones"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => openMenu(e, 'bot', bot.slug, !bot.isBase)}
+              >
+                <MoreHorizontal size={15} />
+              </button>
+            )}
+            </div>
           );
         })}
       </nav>
@@ -160,12 +253,16 @@ export function LeftNavRail({
           const isActive =
             viewMode === 'chat' && chatMode === 'team' && selectedTeamId === team.id;
           const accentColor = getReadableAccentColor(
-            members[0]?.status.color ?? '#10B981'
+            members[0]?.status.color ?? '#10B981',
+            theme
           ).activeBar;
 
           return (
-            <button
+            <div
               key={team.id}
+              className={`fb-row-wrap ${menu?.kind === 'team' && menu.id === team.id ? 'menu-open' : ''}`}
+            >
+            <button
               type="button"
               className={`fb-mode-btn team ${isActive ? 'active' : ''}`}
               onClick={() => onSelectTeam(team.id)}
@@ -184,11 +281,24 @@ export function LeftNavRail({
                 </span>
               </span>
             </button>
+            {(onEditTeam || onDeleteTeam) && (
+              <button
+                type="button"
+                className="fb-row-more-btn"
+                aria-label={`Opciones de ${team.name}`}
+                title="Opciones"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => openMenu(e, 'team', team.id, !team.isDefault && team.id !== 'raul-jose')}
+              >
+                <MoreHorizontal size={15} />
+              </button>
+            )}
+            </div>
           );
         })}
       </div>
 
-      {/* Estudio 3D: Tus Bots */}
+      {/* Estudio 3D: Tu baúl de Kubos */}
       <div className="fb-sidebar-divider" />
       <div className="fb-sidebar-modes">
         <button
@@ -198,7 +308,7 @@ export function LeftNavRail({
           title={
             viewMode === 'swarm'
               ? 'Volver a la conversación'
-              : 'Abrir Tus Bots en estudio 3D'
+              : 'Abrir Tu baúl de Kubos'
           }
         >
           {viewMode === 'swarm' && (
@@ -209,45 +319,102 @@ export function LeftNavRail({
           </span>
           <span className="fb-bot-row-meta">
             <strong className="fb-bot-row-name">
-              {viewMode === 'swarm' ? 'Volver al Chat' : 'Tus Bots'}
+              {viewMode === 'swarm' ? 'Volver al Chat' : 'Tu baúl de Kubos'}
             </strong>
             <span className="fb-bot-row-sub">
               {viewMode === 'swarm'
                 ? 'Vista de conversación'
-                : `${bots.length} bots en estudio 3D`}
+                : `${bots.length} Kubos en tu baúl`}
             </span>
           </span>
         </button>
       </div>
 
-      {/* Pie fijo: Estado de API Key y Modelo */}
+      {/* Pie fijo: Estado de API Key y Modelo + Interruptor Modo Claro / Oscuro */}
       <div className="fb-sidebar-footer">
-        <button
-          type="button"
-          className={`fb-apikey-card ${apiKeyConfigured ? 'ok' : 'missing'}`}
-          onClick={onOpenApiKey}
-          title={
-            apiKeyConfigured
-              ? 'API Key conectada · Clic para gestionar clave o modelo'
-              : 'Configurar GEMINI_API_KEY'
-          }
-        >
-          <span className="fb-apikey-icon">
-            <KeyRound size={14} />
-          </span>
-          <span className="fb-apikey-meta">
-            <span className="fb-apikey-row">
-              <strong>API Key</strong>
-              <span className={`fb-apikey-pill ${apiKeyConfigured ? 'ok' : 'warn'}`}>
-                {apiKeyConfigured ? 'Activa' : 'Configurar'}
+        <div className="fb-footer-row">
+          <button
+            type="button"
+            className={`fb-apikey-card ${apiKeyConfigured ? 'ok' : 'missing'}`}
+            onClick={onOpenApiKey}
+            title={
+              apiKeyConfigured
+                ? 'API Key conectada · Clic para gestionar clave o modelo'
+                : 'Configurar GEMINI_API_KEY'
+            }
+          >
+            <span className="fb-apikey-icon">
+              <KeyRound size={14} />
+            </span>
+            <span className="fb-apikey-meta">
+              <span className="fb-apikey-row">
+                <strong>API Key</strong>
+                <span className={`fb-apikey-pill ${apiKeyConfigured ? 'ok' : 'warn'}`}>
+                  {apiKeyConfigured ? 'Activa' : 'Configurar'}
+                </span>
+              </span>
+              <span className="fb-apikey-model">
+                {geminiModel ? formatModelDisplayName(geminiModel) : 'Gemini 4 Hydrogen'}
               </span>
             </span>
-            <span className="fb-apikey-model">
-              {geminiModel ? formatModelDisplayName(geminiModel) : 'Gemini 4 Hydrogen'}
-            </span>
-          </span>
-        </button>
+          </button>
+
+          <button
+            type="button"
+            className="fb-theme-toggle-btn"
+            onClick={onToggleTheme}
+            title={theme === 'dark' ? 'Cambiar a Modo Claro (Blanco Estudio)' : 'Cambiar a Modo Oscuro (Obsidiana)'}
+            aria-label={theme === 'dark' ? 'Cambiar a Modo Claro' : 'Cambiar a Modo Oscuro'}
+          >
+            {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+          </button>
+        </div>
       </div>
+
+      {menu && (
+        <div
+          className="fb-row-menu"
+          role="menu"
+          style={{ top: menu.top, left: menu.left }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const m = menu;
+              setMenu(null);
+              if (m.kind === 'bot') onEditBot?.(m.id);
+              else onEditTeam?.(m.id);
+            }}
+          >
+            <Pencil size={13} />
+            <span>Editar</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="danger"
+            disabled={!menu.canDelete}
+            title={
+              menu.canDelete
+                ? undefined
+                : menu.kind === 'bot'
+                  ? 'Los bots base del template no se pueden eliminar'
+                  : 'El equipo base no se puede eliminar'
+            }
+            onClick={() => {
+              const m = menu;
+              setMenu(null);
+              if (m.kind === 'bot') onDeleteBot?.(m.id);
+              else onDeleteTeam?.(m.id);
+            }}
+          >
+            <Trash2 size={13} />
+            <span>Eliminar</span>
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

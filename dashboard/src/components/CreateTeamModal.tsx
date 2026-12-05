@@ -5,6 +5,8 @@ import { BotAvatar, TeamBotAvatar } from './BotAvatar';
 
 interface CreateTeamModalProps {
   bots: BotInfo[];
+  /** Si se pasa, el modal funciona en modo edición (PUT /api/teams/:id) */
+  initial?: TeamConfig | null;
   onCreated: (team: TeamConfig) => void;
   onClose: () => void;
 }
@@ -19,12 +21,15 @@ function shortRole(role: string): string {
   return clean.length > 48 ? `${clean.slice(0, 46)}…` : clean;
 }
 
-export function CreateTeamModal({ bots, onCreated, onClose }: CreateTeamModalProps) {
+export function CreateTeamModal({ bots, initial, onCreated, onClose }: CreateTeamModalProps) {
+  const isEdit = Boolean(initial);
   const [selectedSlugs, setSelectedSlugs] = useState<string[]>(() =>
-    bots.slice(0, 2).map((b) => b.slug)
+    initial
+      ? initial.memberSlugs.filter((slug) => bots.some((b) => b.slug === slug))
+      : bots.slice(0, 2).map((b) => b.slug)
   );
-  const [name, setName] = useState('');
-  const [routingRule, setRoutingRule] = useState('');
+  const [name, setName] = useState(initial?.name ?? '');
+  const [routingRule, setRoutingRule] = useState(initial?.routingRule ?? '');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,8 +63,8 @@ export function CreateTeamModal({ bots, onCreated, onClose }: CreateTeamModalPro
     setSubmitting(true);
     setError(null);
     try {
-      const res = await fetch('/api/teams', {
-        method: 'POST',
+      const res = await fetch(isEdit && initial ? `/api/teams/${encodeURIComponent(initial.id)}` : '/api/teams', {
+        method: isEdit ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: name.trim(),
@@ -73,7 +78,7 @@ export function CreateTeamModal({ bots, onCreated, onClose }: CreateTeamModalPro
         error?: string;
       };
       if (!res.ok || !data.team) {
-        throw new Error(data.error || 'No se pudo crear el equipo.');
+        throw new Error(data.error || (isEdit ? 'No se pudieron guardar los cambios.' : 'No se pudo crear el equipo.'));
       }
       onCreated(data.team);
       onClose();
@@ -91,7 +96,7 @@ export function CreateTeamModal({ bots, onCreated, onClose }: CreateTeamModalPro
           <div className="modal-title-group">
             <TeamBotAvatar members={selectedBots} size={42} />
             <div>
-              <h2>Crear Equipo</h2>
+              <h2>{isEdit ? `Editar equipo ${initial?.name ?? ''}` : 'Crear Equipo'}</h2>
               <p className="modal-slug">
                 Uní 2 o más bots en un chat colaborativo encadenado
               </p>
@@ -172,12 +177,12 @@ export function CreateTeamModal({ bots, onCreated, onClose }: CreateTeamModalPro
               {submitting ? (
                 <>
                   <Loader2 size={14} className="spin" />
-                  <span>Creando...</span>
+                  <span>{isEdit ? 'Guardando...' : 'Creando...'}</span>
                 </>
               ) : (
                 <>
                   <Users size={14} />
-                  <span>Crear Equipo</span>
+                  <span>{isEdit ? 'Guardar cambios' : 'Crear Equipo'}</span>
                 </>
               )}
             </button>

@@ -59,6 +59,8 @@ export class BotCharacter3D {
   private blinkTimer: number;
   private prevState: BotState;
   private doneCelebrationTimer = 0;
+  private curiousReactionTimer = 0;
+  private waveReactionTimer = 0;
   private hoverJumpTimer = 0;
   private wasHovered = false;
   private propOrbitAngle: number;
@@ -153,17 +155,31 @@ export class BotCharacter3D {
     }
   }
 
+  public triggerReaction(kind: 'curious' | 'wave' | 'celebrate'): void {
+    if (kind === 'curious') {
+      this.curiousReactionTimer = 1.0;
+    } else if (kind === 'wave') {
+      this.waveReactionTimer = 1.0;
+    } else if (kind === 'celebrate') {
+      this.doneCelebrationTimer = 1.0;
+    }
+  }
+
   public update(
     dt: number,
     elapsed: number,
     pointerWorld: THREE.Vector3 | null,
     isHovered: boolean,
-    isSelected: boolean
+    isSelected: boolean,
+    suppressGaze = false,
+    companionOpts?: { isDancing?: boolean; lookTowardSide?: 'left' | 'right' | null }
   ): void {
     const state = this.info.status.state;
     const isActive = state === 'working' || state === 'thinking';
     const isWaiting = state === 'waiting_approval';
     const isDone = state === 'done';
+    const isDancing = Boolean(companionOpts?.isDancing);
+    const lookTowardSide = companionOpts?.lookTowardSide ?? null;
 
     // Disparo de micro-salto curioso al entrar en hover
     if (isHovered && !this.wasHovered) {
@@ -179,6 +195,7 @@ export class BotCharacter3D {
     const breathWave = Math.sin(breathPhase);
 
     let floatY = 0.06 + breathWave * 0.065;
+    let grooveX = 0.0;
     // Conservación sutil de volumen (2.5% stretch vertical <-> -1.4% compresión XZ)
     let squashY = 1.0 + breathWave * 0.025;
     let squashXZ = 1.0 - breathWave * 0.014;
@@ -186,7 +203,18 @@ export class BotCharacter3D {
     let tiltZ = 0.0;
     let spinYaw = 0.0;
 
-    if (isActive) {
+    if (isDancing) {
+      const beat = elapsed * 6.8 + this.phaseOffset;
+      const bounce = Math.abs(Math.sin(beat));
+      const sway = Math.sin(beat * 0.5);
+      floatY = 0.08 + bounce * 0.24;
+      grooveX = sway * 0.11;
+      squashY = 0.92 + bounce * 0.14;
+      squashXZ = 1.055 - bounce * 0.08;
+      tiltZ = sway * 0.19;
+      spinYaw += sway * 0.36;
+      leanX = Math.sin(beat) * 0.075;
+    } else if (isActive) {
       const workWave = Math.abs(Math.sin(elapsed * 5.6 + this.phaseOffset));
       floatY = 0.1 + workWave * 0.22;
       squashY = 0.96 + workWave * 0.085;
@@ -203,22 +231,58 @@ export class BotCharacter3D {
       this.hoverJumpTimer = Math.max(0, this.hoverJumpTimer - dt * 2.6);
       floatY += Math.sin(this.hoverJumpTimer * Math.PI) * 0.18;
     }
-    if (isHovered) {
+    if (isHovered && !suppressGaze && !isDancing) {
       tiltZ += 0.11;
     }
 
-    // Salto festivo corto + giro suave en done
+    // Reacción atenta al recibir un mensaje del usuario (gira hacia el chat si está al costado)
+    if (this.curiousReactionTimer > 0) {
+      this.curiousReactionTimer = Math.max(0, this.curiousReactionTimer - dt * 1.45);
+      const wave = Math.sin(this.curiousReactionTimer * Math.PI);
+      floatY += wave * 0.22;
+      tiltZ += wave * 0.14;
+      leanX += wave * 0.12;
+      squashY += wave * 0.055;
+      squashXZ -= wave * 0.028;
+      if (lookTowardSide === 'left') {
+        spinYaw += wave * 0.48;
+      } else if (lookTowardSide === 'right') {
+        spinYaw -= wave * 0.48;
+      }
+    }
+
+    // Saludo cordial (inclinación simpática + brazo saludando)
+    let waveProgress = 0;
+    if (this.waveReactionTimer > 0) {
+      this.waveReactionTimer = Math.max(0, this.waveReactionTimer - dt * 0.85);
+      waveProgress = 1.0 - this.waveReactionTimer;
+      const env = Math.sin(waveProgress * Math.PI);
+      floatY += env * 0.16;
+      tiltZ += env * 0.21;
+      leanX += env * 0.11;
+      spinYaw += Math.sin(waveProgress * Math.PI * 2) * 0.16;
+    }
+
+    // Festejo alegre 360° + micro-estallido de confeti
     if (this.doneCelebrationTimer > 0) {
-      this.doneCelebrationTimer = Math.max(0, this.doneCelebrationTimer - dt * 0.95);
+      this.doneCelebrationTimer = Math.max(0, this.doneCelebrationTimer - dt * 0.85);
       const t = 1.0 - this.doneCelebrationTimer;
-      floatY += Math.sin(t * Math.PI) * 0.34;
-      spinYaw = Math.sin(t * Math.PI) * 0.55;
+      const smooth = t * t * (3 - 2 * t);
+      floatY += Math.sin(t * Math.PI) * 0.38;
+      squashY += Math.sin(t * Math.PI) * 0.08;
+      squashXZ -= Math.sin(t * Math.PI) * 0.04;
+      spinYaw += smooth * Math.PI * 2;
       this.updateCelebrationParticles(t);
     } else {
       this.hideCelebrationParticles();
     }
 
     const scaleBoost = isHovered ? 1.065 : isSelected ? 1.03 : 1.0;
+    this.characterRig.position.x = THREE.MathUtils.lerp(
+      this.characterRig.position.x,
+      grooveX,
+      dt * 10
+    );
     this.characterRig.position.y = THREE.MathUtils.lerp(
       this.characterRig.position.y,
       floatY,
@@ -236,7 +300,7 @@ export class BotCharacter3D {
     let pupilOffsetX = 0;
     let pupilOffsetY = 0;
 
-    if (pointerWorld) {
+    if (pointerWorld && !suppressGaze) {
       const dx = pointerWorld.x - this.root.position.x;
       const dy = pointerWorld.y - this.root.position.y;
       targetYaw = THREE.MathUtils.clamp(dx * 0.115, -0.44, 0.44);
@@ -245,11 +309,16 @@ export class BotCharacter3D {
       pupilOffsetY = THREE.MathUtils.clamp(dy * 0.01, -0.026, 0.026);
     }
 
-    this.characterRig.rotation.y = THREE.MathUtils.lerp(
-      this.characterRig.rotation.y,
-      targetYaw + spinYaw,
-      dt * 7.5
-    );
+    // Al festejar 360°, aplicar el giro completo directo para no quedarse atrapado en lerp
+    if (this.doneCelebrationTimer > 0) {
+      this.characterRig.rotation.y = targetYaw + spinYaw;
+    } else {
+      this.characterRig.rotation.y = THREE.MathUtils.lerp(
+        this.characterRig.rotation.y,
+        targetYaw + spinYaw,
+        dt * 7.5
+      );
+    }
     this.characterRig.rotation.x = THREE.MathUtils.lerp(
       this.characterRig.rotation.x,
       targetPitch + leanX,
@@ -273,10 +342,19 @@ export class BotCharacter3D {
     );
 
     // --- 3. Expresión facial, parpadeo y modos LED ---
-    this.updateFaceAnimation(dt, elapsed, isActive, isDone);
+    this.updateFaceAnimation(dt, elapsed, isActive, isDone || isDancing || waveProgress > 0);
 
     // --- 4. Manitos, accesorios articulados y prop flotante ---
-    this.updateLimbsAndProps(dt, elapsed, isActive, isWaiting, isDone, floatY);
+    this.updateLimbsAndProps(
+      dt,
+      elapsed,
+      isActive,
+      isWaiting,
+      isDone,
+      floatY,
+      isDancing,
+      waveProgress
+    );
   }
 
   private updateFaceAnimation(
@@ -348,50 +426,70 @@ export class BotCharacter3D {
     isActive: boolean,
     isWaiting: boolean,
     isDone: boolean,
-    floatY: number
+    floatY: number,
+    isDancing = false,
+    waveProgress = 0
   ): void {
     // Manitos flotantes
     if (this.bodyParts.leftHand && this.bodyParts.rightHand) {
-      const handSpeed = isActive ? 8.0 : 2.2;
-      const handAmp = isActive ? 0.12 : 0.035;
-      this.bodyParts.leftHand.position.y =
-        -0.14 + Math.sin(elapsed * handSpeed + this.phaseOffset) * handAmp;
-      this.bodyParts.rightHand.position.y =
-        -0.14 + Math.cos(elapsed * handSpeed + this.phaseOffset) * handAmp;
+      if (waveProgress > 0) {
+        const env = Math.sin(waveProgress * Math.PI);
+        const wag = Math.sin(waveProgress * Math.PI * 6);
+        this.bodyParts.rightHand.position.y = -0.14 + env * 0.42 + wag * 0.08 * env;
+        this.bodyParts.leftHand.position.y = -0.14 + Math.sin(elapsed * 3.0) * 0.04;
+      } else if (isDancing) {
+        const beat = elapsed * 6.8 + this.phaseOffset;
+        this.bodyParts.leftHand.position.y = -0.06 + Math.sin(beat) * 0.22;
+        this.bodyParts.rightHand.position.y = -0.06 + Math.sin(beat + Math.PI) * 0.22;
+      } else {
+        const handSpeed = isActive ? 8.0 : 2.2;
+        const handAmp = isActive ? 0.12 : 0.035;
+        this.bodyParts.leftHand.position.y =
+          -0.14 + Math.sin(elapsed * handSpeed + this.phaseOffset) * handAmp;
+        this.bodyParts.rightHand.position.y =
+          -0.14 + Math.cos(elapsed * handSpeed + this.phaseOffset) * handAmp;
+      }
     }
 
     // Anillos atómicos del Investigador
     if (this.accessoryParts.orbitRingA && this.accessoryParts.orbitRingB) {
-      const ringSpeed = isActive ? 2.6 : 0.65;
+      const ringSpeed = isDancing ? 3.4 : isActive ? 2.6 : 0.65;
       this.accessoryParts.orbitRingA.rotation.z += dt * ringSpeed;
       this.accessoryParts.orbitRingB.rotation.z -= dt * ringSpeed * 0.82;
     }
 
     // Tapita superior articulada del Organizador de Descargas
     if (this.accessoryParts.hingedLid) {
-      const targetOpen = isActive
-        ? -0.34 - Math.abs(Math.sin(elapsed * 5.0)) * 0.12
-        : -0.03;
+      const targetOpen =
+        waveProgress > 0
+          ? -0.45 * Math.sin(waveProgress * Math.PI)
+          : isDancing
+            ? -0.22 - Math.abs(Math.sin(elapsed * 6.8 + this.phaseOffset)) * 0.24
+            : isActive
+              ? -0.34 - Math.abs(Math.sin(elapsed * 5.0)) * 0.12
+              : -0.03;
       this.accessoryParts.hingedLid.rotation.x = THREE.MathUtils.lerp(
         this.accessoryParts.hingedLid.rotation.x,
         targetOpen,
-        dt * 8
+        dt * 10
       );
     }
 
     // Halo / brújula superior
     if (this.accessoryParts.floatingHalo) {
-      this.accessoryParts.floatingHalo.rotation.z += dt * (isActive ? 3.2 : 0.8);
+      this.accessoryParts.floatingHalo.rotation.z +=
+        dt * (isDancing ? 4.4 : isActive ? 3.2 : 0.8);
     }
 
-    // Órbita suave del prop flotante (acelera al pensar/trabajar)
-    const orbitSpeed = isActive ? 1.55 : 0.36;
+    // Órbita suave del prop flotante (acelera al pensar/trabajar o bailar)
+    const orbitSpeed = isDancing ? 2.4 : isActive ? 1.55 : 0.36;
     this.propOrbitAngle += dt * orbitSpeed;
     // Oscilación orbital controlada al costado/frente para que siempre sea bien visible
-    const swayYaw = Math.sin(this.propOrbitAngle) * (isActive ? 0.48 : 0.22);
+    const swayYaw = Math.sin(this.propOrbitAngle) * (isDancing ? 0.62 : isActive ? 0.48 : 0.22);
     this.propParts.orbitPivot.rotation.y = swayYaw;
     this.propParts.orbitPivot.position.y =
-      Math.sin(elapsed * 2.7 + this.phaseOffset) * 0.08 + floatY * 0.45;
+      Math.sin(elapsed * (isDancing ? 6.8 : 2.7) + this.phaseOffset) * (isDancing ? 0.15 : 0.08) +
+      floatY * 0.45;
 
     // Animación específica de cada prop
     if (this.propParts.chartBars.length > 0) {

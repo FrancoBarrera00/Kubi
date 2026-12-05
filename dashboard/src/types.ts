@@ -72,6 +72,11 @@ export interface BotInfo {
   slug: string;
   name: string;
   role: string;
+  /** Rol editable (sin el prefijo "Sos X, especialista dedicado a:") */
+  editableRole?: string;
+  personality?: string;
+  /** Bot base del template público (no se puede eliminar desde la UI) */
+  isBase?: boolean;
   skills: string[];
   memoria: string;
   avatarUrl: string | null;
@@ -111,6 +116,12 @@ export interface ChatAttachment {
   summary?: string;
 }
 
+export interface UserUploadMeta {
+  fileName: string;
+  mimeType: string;
+  size: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -119,6 +130,7 @@ export interface ChatMessage {
   modelUsed?: string;
   text: string;
   attachments?: ChatAttachment[];
+  uploads?: UserUploadMeta[];
   toolsUsed?: string[];
   timestamp: string;
 }

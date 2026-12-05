@@ -70,15 +70,47 @@ export function contrastTextForHex(hex: string): string {
   return getRelativeLuminance(hex) > 0.38 ? '#071019' : '#FFFFFF';
 }
 
+export type ThemeMode = 'dark' | 'light';
+
 /**
- * Guarantees legible accent tokens on Kubo's dark UI (#0B0D12 / #0F1219 / #121621),
- * lifting very dark or pure black bot colors into an illuminated graphite/tinted tone
- * with crisp borders and white iconography so controls never appear disabled.
+ * Guarantees legible accent tokens on both dark (#0B0D12) and light (#F8FAFC) UI themes.
  */
-export function getReadableAccentColor(hex: string): ReadableAccent {
+export function getReadableAccentColor(
+  hex: string,
+  theme: ThemeMode = 'dark'
+): ReadableAccent {
   const safeHex = /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.toUpperCase() : '#38BDF8';
   const baseRgb = hexToRgb(safeHex);
   const dark = isDarkColor(safeHex);
+  const lum = getRelativeLuminance(safeHex);
+
+  if (theme === 'light') {
+    // On light backgrounds, darken very bright/pastel accents slightly for crisp borders & bars
+    const isVeryBright = lum > 0.68;
+    const activeRgb: RgbColor = isVeryBright
+      ? {
+          r: Math.round(baseRgb.r * 0.72),
+          g: Math.round(baseRgb.g * 0.72),
+          b: Math.round(baseRgb.b * 0.72),
+        }
+      : baseRgb;
+    const activeHex = rgbToHex(activeRgb);
+    const { r, g, b } = activeRgb;
+
+    return {
+      accent: safeHex,
+      rgb: activeRgb,
+      border: `rgba(${r}, ${g}, ${b}, 0.34)`,
+      surfaceBorder: dark ? 'rgba(15, 23, 42, 0.16)' : 'rgba(15, 23, 42, 0.08)',
+      activeBar: activeHex,
+      textColor: contrastTextForHex(safeHex),
+      ambient: `rgba(${r}, ${g}, ${b}, 0.07)`,
+      soft: `rgba(${r}, ${g}, ${b}, 0.1)`,
+      mid: `rgba(${r}, ${g}, ${b}, 0.16)`,
+      glow: `rgba(${r}, ${g}, ${b}, 0.18)`,
+      isDark: dark,
+    };
+  }
 
   if (!dark) {
     const { r, g, b } = baseRgb;

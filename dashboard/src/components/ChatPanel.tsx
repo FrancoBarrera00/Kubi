@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   ArrowUp,
   Trash2,
@@ -12,8 +12,15 @@ import {
   Loader2,
   ChevronDown,
   ChevronRight,
-  PanelLeftClose,
-  PanelLeftOpen,
+  Paperclip,
+  X,
+  ImageIcon,
+  UploadCloud,
+  Sticker,
+  Copy,
+  Check,
+  ArrowDownRight,
+  EyeOff,
 } from 'lucide-react';
 import {
   STATE_META,
@@ -22,15 +29,38 @@ import {
   type ChatMessage,
   type ReadyFile,
   type TeamConfig,
+  type UserUploadMeta,
 } from '../types';
 import { buildGeminiHeaders, formatModelDisplayName } from '../utils/geminiStorage';
 import {
   contrastTextForHex,
   getReadableAccentColor,
   hexToRgb,
+  type ThemeMode,
 } from '../utils/colorContrast';
 import { BotAvatar } from './BotAvatar';
-import { HeaderBotStage3D } from './HeaderBotStage3D';
+import { HeaderBotStage3D, type KuboReactionSignal } from './HeaderBotStage3D';
+import {
+  DEFAULT_COMPANION_STATE,
+  FloatingKuboCompanion,
+  loadCompanionState,
+  saveCompanionState,
+  type CompanionState,
+} from './FloatingKuboCompanion';
+import {
+  ChatStickersLayer,
+  StickerPickerPopover,
+  createCustomPlacedSticker,
+  createPlacedPostIt,
+  createPlacedSticker,
+  loadNotesForChat,
+  loadStickersForChat,
+  saveNotesForChat,
+  saveStickersForChat,
+  type PlacedPostIt,
+  type PlacedSticker,
+  type PostItColor,
+} from './ChatStickersLayer';
 import { MarkdownText } from './MarkdownText';
 import type { DrawerTab } from './WorkspaceDrawer';
 
@@ -43,6 +73,7 @@ interface ChatPanelProps {
   filesCount?: number;
   activeDrawerTab?: DrawerTab | null;
   sidebarOpen?: boolean;
+  theme?: ThemeMode;
   apiKeyConfigured: boolean;
   onToggleSidebar?: () => void;
   onOpenFiles?: () => void;
@@ -53,16 +84,152 @@ interface ChatPanelProps {
 
 export { hexToRgb, contrastTextForHex };
 
-function compactRolePill(role: string): string {
-  const clean = role
-    .replace(/^Sos\s+[^,.—–-]+[,—–-]\s*/i, '')
-    .replace(/^Sos\s+/i, '')
-    .replace(/^especialista\s+dedicado\s+a:\s*/i, '')
-    .split(/[.;]/)[0]
-    ?.trim();
-  if (!clean) return 'Especialista';
-  const capitalized = clean.charAt(0).toUpperCase() + clean.slice(1);
-  return capitalized.length > 40 ? `${capitalized.slice(0, 38)}…` : capitalized;
+const MAX_UPLOADS = 3;
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const ALLOWED_UPLOAD_EXTS = ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'csv', 'txt', 'md', 'json'];
+const UPLOAD_ACCEPT = ALLOWED_UPLOAD_EXTS.map((e) => `.${e}`).join(',');
+
+interface PendingUpload {
+  id: string;
+  file: File;
+}
+
+function fileExt(name: string): string {
+  return name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? '');
+      resolve(result.includes(',') ? result.slice(result.indexOf(',') + 1) : result);
+    };
+    reader.onerror = () => reject(new Error(`No se pudo leer ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function UploadChip({
+  meta,
+  onRemove,
+}: {
+  meta: UserUploadMeta;
+  onRemove?: () => void;
+}) {
+  const ext = fileExt(meta.fileName);
+  const isImage = ['png', 'jpg', 'jpeg', 'webp'].includes(ext);
+  const isSheet = ext === 'csv';
+  return (
+    <span className="fb-upload-chip" title={meta.fileName}>
+      {isImage ? <ImageIcon size={12} /> : isSheet ? <FileSpreadsheet size={12} /> : <FileText size={12} />}
+      <span className="fb-upload-chip-name">{meta.fileName}</span>
+      <span className="fb-upload-chip-ext">{ext.toUpperCase() || 'FILE'}</span>
+      <span className="fb-upload-chip-size">{formatBytes(meta.size)}</span>
+      {onRemove && (
+        <button
+          type="button"
+          className="fb-upload-chip-remove"
+          onClick={onRemove}
+          aria-label={`Quitar ${meta.fileName}`}
+        >
+          <X size={11} />
+        </button>
+      )}
+    </span>
+  );
+}
+
+const CONCISE_ROLE_BY_SLUG: Record<string, string> = {
+  raul: 'Presupuesto y Planillas Excel',
+  jose: 'Estrategia de Inversiones',
+  'asistente-personal': 'Proactivo, ordenado y claro',
+  'creador-contenido': 'Guiones y Contenido Digital',
+  'investigador-grokar': 'Investigación Directa sin Humo',
+  'organizador-descargas': 'Orden Digital de Descargas',
+  'sofia-encuestadora': 'Encuestas y Análisis sin Sesgo',
+};
+
+const TRAILING_STOPWORDS = new Set([
+  'a', 'al', 'con', 'de', 'del', 'e', 'el', 'en', 'la', 'las',
+  'los', 'o', 'para', 'por', 'sin', 'su', 'sus', 'un', 'una', 'y', '&',
+]);
+
+function cleanRoleSummary(
+  role: string,
+  slug?: string
+): {
+  full: string;
+  short: string;
+  hasMore: boolean;
+} {
+  let clean = (role || '')
+    .replace(/\*\*/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^(?:Sos|Soy|Eres)\s+[^,.—–:\-]{1,42}[,.—–:\-]\s*/i, '')
+    .replace(/^(?:Sos|Soy|Eres)\s+(?:un|una)?\s*/i, '')
+    .replace(
+      /^(?:especialista|asistente|experto|experta|bot)\s+(?:personal\s+)?(?:dedicado|dedicada|enfocado|enfocada|especializado|especializada|en)\s*(?:a|en)?\s*[:;\-—–]?\s*/i,
+      ''
+    )
+    .replace(/^dedicado\s+a\s*[:;\-—–]?\s*/i, '')
+    .replace(/^tu\s+(?:rol|misión|objetivo)\s+es\s*/i, '')
+    .replace(/^[:;\-—–,\s]+/, '')
+    .trim();
+
+  // Quedarnos con la primera oración limpia si el texto trae múltiples párrafos de prompt
+  const firstSentence =
+    clean.split(/(?<=[.!?])\s+/)[0]?.replace(/[.;:]+$/, '').trim() ?? '';
+  clean = firstSentence || clean;
+
+  const full = clean
+    ? clean.charAt(0).toUpperCase() + clean.slice(1)
+    : 'Especialista';
+
+  const mapped = slug ? CONCISE_ROLE_BY_SLUG[slug] : undefined;
+  if (mapped) {
+    return {
+      full,
+      short: mapped,
+      hasMore: Boolean(clean) && full.toLowerCase() !== mapped.toLowerCase(),
+    };
+  }
+
+  // Bots nuevos: extraer 3 a 5 palabras limpias sin puntos suspensivos
+  const firstClause =
+    full
+      .split(/\s*[—–;:|]\s*|,\s+(?:con|para|que|donde|priorizando|evitando)\b/i)[0]
+      ?.replace(/[,.;:]+$/, '')
+      .trim() || full;
+
+  const words = firstClause.split(/\s+/).filter(Boolean);
+  let picked = words.slice(0, 5);
+  while (
+    picked.length > 2 &&
+    TRAILING_STOPWORDS.has(
+      picked[picked.length - 1].toLowerCase().replace(/[,.;:]+$/, '')
+    )
+  ) {
+    picked = picked.slice(0, -1);
+  }
+
+  const short =
+    picked
+      .join(' ')
+      .replace(/[,.;:]+$/, '')
+      .trim() || full;
+
+  return {
+    full,
+    short,
+    hasMore: full.toLowerCase() !== short.toLowerCase(),
+  };
 }
 
 function formatMsgTime(iso: string): string {
@@ -88,12 +255,17 @@ function resolveMessageDownloads(
     return Array.from(merged.values());
   }
 
-  const fileMatches = msg.text.match(/[A-Za-z0-9_ÁÉÍÓÚáéíóúñÑ.-]+\.(?:xlsx|md|csv|pdf)\b/gi);
+  const fileMatches = msg.text.match(/[A-Za-z0-9_ÁÉÍÓÚáéíóúñÑ.-]+\.(?:xlsx|md|csv|pdf|txt|json|html)\b/gi);
   if (!fileMatches) return Array.from(merged.values());
 
   for (const rawName of fileMatches) {
     const cleanName = rawName.replace(/^[`"'(]+|[`"'),.;:]+$/g, '');
-    if (cleanName.toLowerCase() === 'memoria.md' || cleanName.toLowerCase() === 'agents.md') {
+    if (
+      cleanName.toLowerCase() === 'memoria.md' ||
+      cleanName.toLowerCase() === 'agents.md' ||
+      cleanName.toLowerCase() === 'ultimo_balance.json' ||
+      cleanName.toLowerCase() === 'chat_history.json'
+    ) {
       continue;
     }
 
@@ -192,9 +364,8 @@ export function ChatPanel({
   readyFiles = [],
   filesCount = 0,
   activeDrawerTab = null,
-  sidebarOpen = true,
+  theme = 'dark',
   apiKeyConfigured,
-  onToggleSidebar,
   onOpenFiles,
   onOpenMemory,
   onOpenApiKey,
@@ -205,10 +376,60 @@ export function ChatPanel({
   const [sending, setSending] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
+  const [stickers, setStickers] = useState<PlacedSticker[]>([]);
+  const [notes, setNotes] = useState<PlacedPostIt[]>([]);
+  const [decorHidden, setDecorHidden] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('kubo_decor_hidden') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [companionState, setCompanionState] = useState<CompanionState>(DEFAULT_COMPANION_STATE);
+  const [hasSideMargins, setHasSideMargins] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1180 : true
+  );
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [reactionSignal, setReactionSignal] = useState<KuboReactionSignal | null>(null);
   const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const clearWrapRef = useRef<HTMLDivElement | null>(null);
+  const stickerWrapRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
+  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+
+  const addFiles = (incoming: FileList | File[]) => {
+    const list = Array.from(incoming);
+    if (list.length === 0) return;
+    const errors: string[] = [];
+    setPendingUploads((prev) => {
+      const next = [...prev];
+      for (const file of list) {
+        const ext = fileExt(file.name);
+        if (!ALLOWED_UPLOAD_EXTS.includes(ext)) {
+          errors.push(`${file.name}: formato no permitido`);
+          continue;
+        }
+        if (file.size > MAX_UPLOAD_BYTES) {
+          errors.push(`${file.name}: supera 10 MB`);
+          continue;
+        }
+        if (next.length >= MAX_UPLOADS) {
+          errors.push(`Máximo ${MAX_UPLOADS} archivos por mensaje`);
+          break;
+        }
+        if (next.some((p) => p.file.name === file.name && p.file.size === file.size)) continue;
+        next.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, file });
+      }
+      return next;
+    });
+    setUploadError(errors.length > 0 ? Array.from(new Set(errors)).join(' · ') : null);
+  };
 
   const teamMembers = useMemo<BotInfo[]>(() => {
     const slugs = activeTeam?.memberSlugs?.length ? activeTeam.memberSlugs : ['raul', 'jose'];
@@ -234,9 +455,207 @@ export function ChatPanel({
       : bot?.status.color ?? '#38BDF8';
 
   const readableAccent = useMemo(
-    () => getReadableAccentColor(themeAccent),
-    [themeAccent]
+    () => getReadableAccentColor(themeAccent, theme),
+    [themeAccent, theme]
   );
+
+  const stickerChatKey =
+    mode === 'team' ? `team-${effectiveTeamId}` : bot?.slug ?? '';
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 1180px)');
+    const sync = () => setHasSideMargins(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  useEffect(() => {
+    setStickerPickerOpen(false);
+    setStickers(loadStickersForChat(stickerChatKey));
+    setNotes(loadNotesForChat(stickerChatKey));
+    setCompanionState(loadCompanionState(stickerChatKey));
+  }, [stickerChatKey]);
+
+  const effectiveFloating = companionState.floating && hasSideMargins;
+  const totalDecorCount = stickers.length + notes.length;
+
+  const handleToggleDecorHidden = useCallback(() => {
+    setDecorHidden((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('kubo_decor_hidden', next ? '1' : '0');
+      } catch {
+        // Ignorar
+      }
+      return next;
+    });
+  }, []);
+
+  const handleUndockCompanion = useCallback(() => {
+    setCompanionState((prev) => {
+      const next: CompanionState = { ...prev, floating: true };
+      saveCompanionState(stickerChatKey, next);
+      return next;
+    });
+  }, [stickerChatKey]);
+
+  const handleDockCompanion = useCallback(() => {
+    setCompanionState((prev) => {
+      const next: CompanionState = { ...prev, floating: false, dancing: false };
+      saveCompanionState(stickerChatKey, next);
+      return next;
+    });
+  }, [stickerChatKey]);
+
+  const handleMoveCompanion = useCallback(
+    (xPct: number, yPct: number, side: 'left' | 'right') => {
+      setCompanionState((prev) => {
+        const next: CompanionState = { ...prev, xPct, yPct, side };
+        saveCompanionState(stickerChatKey, next);
+        return next;
+      });
+    },
+    [stickerChatKey]
+  );
+
+  const handleToggleCompanionDance = useCallback(() => {
+    setCompanionState((prev) => {
+      const next: CompanionState = { ...prev, dancing: !prev.dancing };
+      saveCompanionState(stickerChatKey, next);
+      return next;
+    });
+  }, [stickerChatKey]);
+
+  const handleAddSticker = useCallback(
+    (presetId: string) => {
+      setDecorHidden(false);
+      setStickers((prev) => {
+        const next = [...prev, createPlacedSticker(presetId, prev.length)];
+        saveStickersForChat(stickerChatKey, next);
+        return next;
+      });
+    },
+    [stickerChatKey]
+  );
+
+  const handleUploadCustomSticker = useCallback(
+    (dataUrl: string, label: string) => {
+      setDecorHidden(false);
+      setStickers((prev) => {
+        const next = [...prev, createCustomPlacedSticker(dataUrl, label, prev.length)];
+        saveStickersForChat(stickerChatKey, next);
+        return next;
+      });
+    },
+    [stickerChatKey]
+  );
+
+  const handleMoveSticker = useCallback(
+    (uid: string, xPct: number, yPct: number) => {
+      setStickers((prev) => {
+        const next = prev.map((s) => (s.uid === uid ? { ...s, xPct, yPct } : s));
+        saveStickersForChat(stickerChatKey, next);
+        return next;
+      });
+    },
+    [stickerChatKey]
+  );
+
+  const handleRemoveSticker = useCallback(
+    (uid: string) => {
+      setStickers((prev) => {
+        const next = prev.filter((s) => s.uid !== uid);
+        saveStickersForChat(stickerChatKey, next);
+        return next;
+      });
+    },
+    [stickerChatKey]
+  );
+
+  const handleAddPostIt = useCallback(
+    (color: PostItColor) => {
+      setDecorHidden(false);
+      setNotes((prev) => {
+        const next = [...prev, createPlacedPostIt(color, prev.length)];
+        saveNotesForChat(stickerChatKey, next);
+        return next;
+      });
+    },
+    [stickerChatKey]
+  );
+
+  const handleMoveNote = useCallback(
+    (uid: string, xPct: number, yPct: number) => {
+      setNotes((prev) => {
+        const next = prev.map((n) => (n.uid === uid ? { ...n, xPct, yPct } : n));
+        saveNotesForChat(stickerChatKey, next);
+        return next;
+      });
+    },
+    [stickerChatKey]
+  );
+
+  const handleUpdateNoteText = useCallback(
+    (uid: string, text: string) => {
+      setNotes((prev) => {
+        const next = prev.map((n) => (n.uid === uid ? { ...n, text } : n));
+        saveNotesForChat(stickerChatKey, next);
+        return next;
+      });
+    },
+    [stickerChatKey]
+  );
+
+  const handleChangeNoteColor = useCallback(
+    (uid: string, color: PostItColor) => {
+      setNotes((prev) => {
+        const next = prev.map((n) => (n.uid === uid ? { ...n, color } : n));
+        saveNotesForChat(stickerChatKey, next);
+        return next;
+      });
+    },
+    [stickerChatKey]
+  );
+
+  const handleRemoveNote = useCallback(
+    (uid: string) => {
+      setNotes((prev) => {
+        const next = prev.filter((n) => n.uid !== uid);
+        saveNotesForChat(stickerChatKey, next);
+        return next;
+      });
+    },
+    [stickerChatKey]
+  );
+
+  const handleClearAllDecor = useCallback(() => {
+    setStickers([]);
+    setNotes([]);
+    saveStickersForChat(stickerChatKey, []);
+    saveNotesForChat(stickerChatKey, []);
+    setStickerPickerOpen(false);
+  }, [stickerChatKey]);
+
+  const handleCopyMessage = useCallback(async (msgId: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedMsgId(msgId);
+    window.setTimeout(() => {
+      setCopiedMsgId((prev) => (prev === msgId ? null : prev));
+    }, 2000);
+  }, []);
 
   const themeStyle = useMemo<CSSProperties>(() => {
     const { r, g, b } = readableAccent.rgb;
@@ -252,6 +671,11 @@ export function ChatPanel({
       '--bot-user-text': readableAccent.textColor,
     } as CSSProperties;
   }, [readableAccent]);
+
+  useEffect(() => {
+    setPendingUploads([]);
+    setUploadError(null);
+  }, [historyQuery]);
 
   useEffect(() => {
     setConfirmClearOpen(false);
@@ -275,14 +699,28 @@ export function ChatPanel({
   }, [historyQuery]);
 
   useEffect(() => {
-    if (!confirmClearOpen) return;
+    if (!confirmClearOpen && !stickerPickerOpen) return;
     const handleOutside = (ev: MouseEvent) => {
-      if (clearWrapRef.current && !clearWrapRef.current.contains(ev.target as Node)) {
+      if (
+        confirmClearOpen &&
+        clearWrapRef.current &&
+        !clearWrapRef.current.contains(ev.target as Node)
+      ) {
         setConfirmClearOpen(false);
+      }
+      if (
+        stickerPickerOpen &&
+        stickerWrapRef.current &&
+        !stickerWrapRef.current.contains(ev.target as Node)
+      ) {
+        setStickerPickerOpen(false);
       }
     };
     const handleEsc = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setConfirmClearOpen(false);
+      if (ev.key === 'Escape') {
+        setConfirmClearOpen(false);
+        setStickerPickerOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     window.addEventListener('keydown', handleEsc);
@@ -290,7 +728,7 @@ export function ChatPanel({
       document.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [confirmClearOpen]);
+  }, [confirmClearOpen, stickerPickerOpen]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -330,23 +768,45 @@ export function ChatPanel({
   };
 
   const handleSend = async (overrideText?: string) => {
-    const text = (overrideText ?? input).trim();
-    if (!text || sending) return;
+    const filesToSend = overrideText ? [] : pendingUploads;
+    const typed = (overrideText ?? input).trim();
+    if ((!typed && filesToSend.length === 0) || sending) return;
     if (mode === 'direct' && !bot) return;
+    const text =
+      typed || (mode === 'team' ? 'Analicen el archivo adjunto.' : 'Analizá el archivo adjunto.');
 
     setError(null);
+    setUploadError(null);
     setSending(true);
-    if (!overrideText) setInput('');
+    setReactionSignal({ kind: 'curious', nonce: Date.now() });
+    if (!overrideText) {
+      setInput('');
+      setPendingUploads([]);
+    }
 
+    const uploadMeta: UserUploadMeta[] = filesToSend.map((p) => ({
+      fileName: p.file.name,
+      mimeType: p.file.type || 'application/octet-stream',
+      size: p.file.size,
+    }));
     const optimisticUser: ChatMessage = {
       id: `local-${Date.now()}`,
       role: 'user',
       text,
+      ...(uploadMeta.length > 0 ? { uploads: uploadMeta } : {}),
       timestamp: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimisticUser]);
 
     try {
+      const uploads = await Promise.all(
+        filesToSend.map(async (p) => ({
+          name: p.file.name,
+          mimeType: p.file.type,
+          size: p.file.size,
+          dataBase64: await readFileAsBase64(p.file),
+        }))
+      );
       if (mode === 'team') {
         const res = await fetch('/api/team-chat', {
           method: 'POST',
@@ -354,6 +814,7 @@ export function ChatPanel({
           body: JSON.stringify({
             teamId: effectiveTeamId,
             message: text,
+            ...(uploads.length > 0 ? { uploads } : {}),
           }),
         });
         const data = (await res.json()) as {
@@ -363,6 +824,13 @@ export function ChatPanel({
         if (!res.ok) throw new Error(data.error || 'Error en el chat de equipo.');
         if (Array.isArray(data.messages)) {
           setMessages((prev) => [...prev, ...data.messages!]);
+          const hasDeliverable = data.messages.some(
+            (m) =>
+              (m.attachments && m.attachments.length > 0) ||
+              m.toolsUsed?.some((t) => /guardar_archivo_workspace|excel|xlsx|csv|md/i.test(t)) ||
+              resolveMessageDownloads(m, allBots, readyFiles).length > 0
+          );
+          setReactionSignal({ kind: hasDeliverable ? 'celebrate' : 'wave', nonce: Date.now() });
         }
       } else if (bot) {
         const res = await fetch('/api/chat', {
@@ -372,6 +840,7 @@ export function ChatPanel({
             botSlug: bot.slug,
             message: text,
             history: messages.slice(-12),
+            ...(uploads.length > 0 ? { uploads } : {}),
           }),
         });
         const data = (await res.json()) as {
@@ -381,6 +850,13 @@ export function ChatPanel({
         if (!res.ok) throw new Error(data.error || 'Error enviando mensaje.');
         if (data.message) {
           setMessages((prev) => [...prev, data.message!]);
+          const hasDeliverable =
+            (data.message.attachments && data.message.attachments.length > 0) ||
+            data.message.toolsUsed?.some((t) =>
+              /guardar_archivo_workspace|excel|xlsx|csv|md/i.test(t)
+            ) ||
+            resolveMessageDownloads(data.message, allBots, readyFiles).length > 0;
+          setReactionSignal({ kind: hasDeliverable ? 'celebrate' : 'wave', nonce: Date.now() });
         }
       }
     } catch (err) {
@@ -455,59 +931,184 @@ export function ChatPanel({
         ? readableAccent.activeBar
         : directStateMeta.dot;
 
-  const rolePillText =
+  const roleInfo =
     mode === 'team'
       ? effectiveTeamId === 'raul-jose'
-        ? 'Excel → Inversión 2027'
+        ? {
+            full: 'Excel de gastos → Estrategia de inversión 2027',
+            short: 'Excel → Inversión 2027',
+            hasMore: true,
+          }
         : activeTeam?.routingRule
-          ? compactRolePill(activeTeam.routingRule)
-          : `${teamMembers.length} bots colaborando`
-      : compactRolePill(bot?.role ?? '');
+          ? cleanRoleSummary(activeTeam.routingRule)
+          : {
+              full: `${teamMembers.length} bots colaborando`,
+              short: `${teamMembers.length} bots colaborando`,
+              hasMore: false,
+            }
+      : cleanRoleSummary(bot?.role ?? '', bot?.slug);
 
   return (
-    <div className="fb-chat-protagonist" style={themeStyle}>
-      {/* Cabecera Cristalizada Translúcida (3 columnas: Toggle Sidebar | Muñeco 3D entero + rol | Acciones) */}
+    <div
+      className={`fb-chat-protagonist ${effectiveFloating ? 'is-companion-floating' : ''}`}
+      style={themeStyle}
+      onDragEnter={(e) => {
+        if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setDragActive(true);
+      }}
+      onDragOver={(e) => {
+        if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      }}
+      onDragLeave={() => {
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDragActive(false);
+      }}
+      onDrop={(e) => {
+        if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDragActive(false);
+        if (!sending) addFiles(e.dataTransfer.files);
+      }}
+    >
+      {dragActive && (
+        <div className="fb-drop-overlay">
+          <UploadCloud size={28} />
+          <span>Soltá para adjuntar</span>
+          <small>PDF, imágenes, CSV, TXT, MD o JSON · hasta 3 archivos de 10 MB</small>
+        </div>
+      )}
+      {/* Resplandor ambiental sutil teñido con el color del Kubo activo */}
+      <div
+        className={`kubo-header-ambient-glow ${isBusyNow ? 'is-busy' : ''}`}
+        aria-hidden="true"
+      />
+
+      {/* Stickers vinilo die-cut y Post-its editables en las franjas laterales */}
+      <ChatStickersLayer
+        stickers={stickers}
+        notes={notes}
+        hidden={decorHidden}
+        onMoveSticker={handleMoveSticker}
+        onRemoveSticker={handleRemoveSticker}
+        onMoveNote={handleMoveNote}
+        onUpdateNoteText={handleUpdateNoteText}
+        onChangeNoteColor={handleChangeNoteColor}
+        onRemoveNote={handleRemoveNote}
+      />
+
+      {/* Compañero 3D Libre al costado (único contexto WebGL cuando está desacoplado) */}
+      {effectiveFloating && (
+        <FloatingKuboCompanion
+          bots={headerStageBots}
+          isTeam={mode === 'team'}
+          isBusy={isBusyNow}
+          theme={theme}
+          reactionSignal={reactionSignal}
+          state={companionState}
+          onMove={handleMoveCompanion}
+          onToggleDance={handleToggleCompanionDance}
+          onWave={() => setReactionSignal({ kind: 'wave', nonce: Date.now() })}
+          onCelebrate={() => setReactionSignal({ kind: 'celebrate', nonce: Date.now() })}
+          onDock={handleDockCompanion}
+        />
+      )}
+
+      {/* Cabecera Cristalizada Translúcida (3 columnas: Balance | Kubo 3D 360° + rol | Acciones) */}
       <header className="fb-chat-header kubo-glass-header">
         <div className="kubo-header-grid">
-          {/* Izquierda: Botón minimalista para ocultar / mostrar la sidebar */}
-          <div className="kubo-header-left">
-            {onToggleSidebar && (
+          <div className="kubo-header-left" />
+
+          {/* Centro: Muñeco 3D de cuerpo entero girable 360° (solo cuando está acoplado) + burbujita de rol limpia */}
+          <div className="kubo-header-center">
+            {!effectiveFloating && (
+              <div className="kubo-header-stage-shell">
+                <HeaderBotStage3D
+                  bots={headerStageBots}
+                  isTeam={mode === 'team'}
+                  isBusy={isBusyNow}
+                  theme={theme}
+                  reactionSignal={reactionSignal}
+                />
+                {hasSideMargins && (
+                  <button
+                    type="button"
+                    className="kubo-undock-btn"
+                    onClick={handleUndockCompanion}
+                    title="Sacar al costado"
+                    aria-label="Sacar al costado"
+                  >
+                    <ArrowDownRight size={13} />
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="kubo-role-pill-wrap">
+              <span
+                className="kubo-role-pill"
+                tabIndex={roleInfo.hasMore ? 0 : undefined}
+              >
+                {isBusyNow && (
+                  <span
+                    className="state-dot pulse-live"
+                    style={{ background: statusDotColor }}
+                  />
+                )}
+                <span>{roleInfo.short}</span>
+              </span>
+              {roleInfo.hasMore && (
+                <span className="kubo-role-tooltip" role="tooltip">
+                  {roleInfo.full}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Derecha: Stickers, Archivos, Memoria y Borrar conversación con confirmación */}
+          <div className="fb-chat-header-actions kubo-header-right">
+            <div className="kubo-sticker-wrap" ref={stickerWrapRef}>
               <button
                 type="button"
-                className="fb-header-icon-btn kubo-sidebar-toggle-btn"
-                onClick={onToggleSidebar}
-                title={sidebarOpen ? 'Ocultar panel lateral' : 'Mostrar panel lateral'}
-                aria-label={sidebarOpen ? 'Ocultar panel lateral' : 'Mostrar panel lateral'}
-                aria-expanded={sidebarOpen}
+                className={`fb-header-btn kubo-compact-btn ${
+                  stickerPickerOpen ? 'active' : ''
+                }`}
+                onClick={() => {
+                  setConfirmClearOpen(false);
+                  setStickerPickerOpen((prev) => !prev);
+                }}
+                title="Stickers vinilo y Post-its en los costados del chat"
+                aria-expanded={stickerPickerOpen}
               >
-                {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
+                {decorHidden && totalDecorCount > 0 ? (
+                  <EyeOff size={13} />
+                ) : (
+                  <Sticker size={13} />
+                )}
+                <span>Stickers</span>
+                {totalDecorCount > 0 && (
+                  <span className={`kubo-btn-count ${decorHidden ? 'is-dimmed' : ''}`}>
+                    {totalDecorCount}
+                  </span>
+                )}
               </button>
-            )}
-          </div>
 
-          {/* Centro: Muñeco 3D de cuerpo entero en movimiento (sin recorte circular) + burbujita de rol */}
-          <div className="kubo-header-center">
-            <HeaderBotStage3D
-              bots={headerStageBots}
-              isTeam={mode === 'team'}
-              isBusy={isBusyNow}
-            />
-            <span
-              className="kubo-role-pill"
-              title={mode === 'team' ? activeTeam?.routingRule : bot?.role}
-            >
-              {isBusyNow && (
-                <span
-                  className="state-dot pulse-live"
-                  style={{ background: statusDotColor }}
+              {stickerPickerOpen && (
+                <StickerPickerPopover
+                  onPick={handleAddSticker}
+                  onUploadCustom={handleUploadCustomSticker}
+                  onAddPostIt={handleAddPostIt}
+                  placedCount={totalDecorCount}
+                  decorHidden={decorHidden}
+                  onToggleDecorHidden={handleToggleDecorHidden}
+                  onClearAll={handleClearAllDecor}
                 />
               )}
-              <span>{rolePillText}</span>
-            </span>
-          </div>
+            </div>
 
-          {/* Derecha: Botones compactos Archivos, Memoria y Borrar conversación con confirmación */}
-          <div className="fb-chat-header-actions kubo-header-right">
             {onOpenFiles && (
               <button
                 type="button"
@@ -620,6 +1221,13 @@ export function ChatPanel({
                 return (
                   <div key={msg.id} className="fb-msg-row user">
                     <div className="fb-user-bubble">
+                      {msg.uploads && msg.uploads.length > 0 && (
+                        <div className="fb-msg-uploads">
+                          {msg.uploads.map((u, i) => (
+                            <UploadChip key={`${u.fileName}-${i}`} meta={u} />
+                          ))}
+                        </div>
+                      )}
                       <div className="bubble-text">{msg.text}</div>
                     </div>
                   </div>
@@ -649,6 +1257,24 @@ export function ChatPanel({
                         </span>
                       )}
                       <span className="fb-msg-time">{formatMsgTime(msg.timestamp)}</span>
+                      <button
+                        type="button"
+                        className={`fb-copy-btn ${copiedMsgId === msg.id ? 'copied' : ''}`}
+                        onClick={() => void handleCopyMessage(msg.id, msg.text)}
+                        aria-label="Copiar respuesta"
+                      >
+                        {copiedMsgId === msg.id ? (
+                          <>
+                            <Check size={11} />
+                            <span>Copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={11} />
+                            <span>Copiar</span>
+                          </>
+                        )}
+                      </button>
                     </header>
 
                     <div className="fb-assistant-body">
@@ -748,6 +1374,22 @@ export function ChatPanel({
 
       {/* Composer flotante elegante */}
       <div className="fb-composer-dock">
+        {uploadError && <div className="fb-upload-error">{uploadError}</div>}
+        {pendingUploads.length > 0 && (
+          <div className="fb-composer-stack">
+            <div className="fb-composer-chips">
+              {pendingUploads.map((p) => (
+                <UploadChip
+                  key={p.id}
+                  meta={{ fileName: p.file.name, mimeType: p.file.type, size: p.file.size }}
+                  onRemove={() =>
+                    setPendingUploads((prev) => prev.filter((x) => x.id !== p.id))
+                  }
+                />
+              ))}
+            </div>
+          </div>
+        )}
         <form
           className="fb-composer-box"
           onSubmit={(e) => {
@@ -755,6 +1397,27 @@ export function ChatPanel({
             void handleSend();
           }}
         >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={UPLOAD_ACCEPT}
+            multiple
+            hidden
+            onChange={(e) => {
+              if (e.target.files) addFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            className="fb-attach-btn"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={sending || pendingUploads.length >= MAX_UPLOADS}
+            aria-label="Adjuntar archivos"
+            title="Adjuntar archivos (PDF, imágenes, CSV, TXT, MD, JSON · máx. 3)"
+          >
+            <Paperclip size={16} />
+          </button>
           <textarea
             ref={textareaRef}
             rows={1}
@@ -776,16 +1439,18 @@ export function ChatPanel({
           <button
             type="submit"
             className="fb-send-btn"
-            disabled={sending || !input.trim()}
+            disabled={sending || (!input.trim() && pendingUploads.length === 0)}
             aria-label="Enviar mensaje"
             title="Enviar (Enter)"
           >
             <ArrowUp size={17} strokeWidth={2.4} />
           </button>
         </form>
-        <div className="fb-composer-hint">
-          <span>Enter para enviar · Shift+Enter para nueva línea</span>
-        </div>
+        {messages.length === 0 && (
+          <div className="fb-composer-hint">
+            <span>Enter para enviar · Shift+Enter para nueva línea · Arrastrá archivos para adjuntar</span>
+          </div>
+        )}
       </div>
     </div>
   );

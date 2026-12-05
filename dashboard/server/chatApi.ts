@@ -96,6 +96,12 @@ export interface ChatAttachment {
   summary?: string;
 }
 
+export interface UserUploadMeta {
+  fileName: string;
+  mimeType: string;
+  size: number;
+}
+
 export interface StoredChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -104,6 +110,7 @@ export interface StoredChatMessage {
   modelUsed?: string;
   text: string;
   attachments?: ChatAttachment[];
+  uploads?: UserUploadMeta[];
   toolsUsed?: string[];
   timestamp: string;
 }
@@ -339,6 +346,9 @@ async function readBotPromptContext(
     '  - `guardar_memoria`: guarda preferencias o aprendizajes útiles en tu memoria.md.',
     '  - `listar_archivos_workspace`: lista archivos ya creados en tu workspace/.',
     '  - `guardar_plan_inversion`: guarda un informe Markdown en bots/jose/workspace/Plan_Inversion_YYYY-MM.md.',
+    '  - `guardar_archivo_workspace`: guarda cualquier entregable (.md, .csv, .txt, .json o .html) en tu workspace/ y le muestra al usuario una tarjeta de descarga.',
+    '- Cuando el usuario pida un reporte, tabla, lista o documento descargable, usá `guardar_archivo_workspace` con el contenido completo (no digas que lo guardaste sin llamar la herramienta).',
+    '- Si el usuario adjunta archivos, vas a recibir su contenido entre etiquetas <archivo_adjunto> o como PDF/imagen: analizalos y citá datos reales de ellos.',
     '- Cuando el usuario te pida generar un Excel o analizar el balance de Raúl, ejecutá la herramienta correspondiente en vez de inventar datos.',
     '- Sé claro, estructurado y directo.',
   ].join('\n');
@@ -434,7 +444,205 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
       required: ['mes', 'contenido_markdown'],
     },
   },
+  {
+    name: 'guardar_archivo_workspace',
+    description:
+      'Guarda un archivo entregable (.md, .csv, .txt, .json o .html) dentro de bots/<botSlug>/workspace/ para que el usuario lo descargue desde el chat. Usala siempre que el usuario pida un reporte, tabla o documento descargable.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        filename: {
+          type: Type.STRING,
+          description: 'Nombre del archivo con extensión (ej. Reporte_Ventas_2026-12.md o tabla_gastos.csv).',
+        },
+        content: { type: Type.STRING, description: 'Contenido completo del archivo en texto.' },
+        resumen: { type: Type.STRING, description: 'Opcional: descripción corta (1 línea) del entregable.' },
+      },
+      required: ['filename', 'content'],
+    },
+  },
 ];
+
+const WORKSPACE_TEXT_EXTENSIONS = new Set(['.md', '.csv', '.txt', '.json', '.html']);
+const MAX_WORKSPACE_FILE_BYTES = 2 * 1024 * 1024;
+
+export function sanitizeWorkspaceFileName(raw: string): string {
+  const base = path.basename(String(raw ?? '').replace(/\\/g, '/'));
+  let clean = base
+    .normalize('NFC')
+    .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '')
+    .replace(/\.\.+/g, '.')
+    .replace(/\s+/g, '_')
+    .replace(/^[.\-_]+/, '')
+    .trim();
+  if (!clean) clean = `archivo_${Date.now()}`;
+  let ext = path.extname(clean).toLowerCase();
+  let stem = ext ? clean.slice(0, -ext.length) : clean;
+  if (!WORKSPACE_TEXT_EXTENSIONS.has(ext)) {
+    // Extensión no permitida o ausente: se fuerza Markdown
+    stem = clean.replace(/\./g, '_');
+    ext = '.md';
+  }
+  stem = stem.slice(0, 80) || `archivo_${Date.now()}`;
+  return `${stem}${ext}`;
+}
+
+async function saveWorkspaceDeliverable(
+  botsDir: string,
+  botSlug: string,
+  rawName: string,
+  content: string
+): Promise<{ fileName: string; relativePath: string; downloadUrl: string }> {
+  const wsDir = path.resolve(botsDir, botSlug, 'workspace');
+  if (!isInsideDir(botsDir, wsDir)) throw new Error('Ruta de workspace inválida.');
+  await fs.mkdir(wsDir, { recursive: true });
+
+  const safeName = sanitizeWorkspaceFileName(rawName);
+  const ext = path.extname(safeName);
+  const stem = safeName.slice(0, -ext.length);
+  let fileName = safeName;
+  for (let n = 2; n < 200; n += 1) {
+    try {
+      await fs.access(path.join(wsDir, fileName));
+      fileName = `${stem}-${n}${ext}`;
+    } catch {
+      break;
+    }
+  }
+  const target = path.resolve(wsDir, fileName);
+  if (!isInsideDir(wsDir, target)) throw new Error('Nombre de archivo inválido.');
+  await fs.writeFile(target, content, 'utf-8');
+  return {
+    fileName,
+    relativePath: `bots/${botSlug}/workspace/${fileName}`,
+    downloadUrl: `/api/files/${encodeURIComponent(botSlug)}/${encodeURIComponent(fileName)}`,
+  };
+}
+
+// ---------- Adjuntos del usuario (multimodal) ----------
+
+const UPLOAD_MAX_FILES = 3;
+const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+const INLINE_TOTAL_LIMIT = 18 * 1024 * 1024;
+const MAX_TEXT_CHARS = 200_000;
+const UPLOAD_MIME_BY_EXT: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.csv': 'text/csv',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.json': 'application/json',
+};
+const TEXT_UPLOAD_EXTS = new Set(['.csv', '.txt', '.md', '.json']);
+
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+interface PreparedUploads {
+  parts: Part[];
+  meta: UserUploadMeta[];
+}
+
+async function prepareUploads(
+  rawUploads: unknown,
+  storeDir: string,
+  repoRoot: string,
+  req: IncomingMessage
+): Promise<PreparedUploads> {
+  if (!Array.isArray(rawUploads) || rawUploads.length === 0) return { parts: [], meta: [] };
+  if (rawUploads.length > UPLOAD_MAX_FILES) {
+    throw new HttpError(400, `Podés adjuntar hasta ${UPLOAD_MAX_FILES} archivos por mensaje.`);
+  }
+
+  const decoded: Array<{ name: string; ext: string; mimeType: string; bytes: Buffer }> = [];
+  for (const item of rawUploads) {
+    const rec = (item ?? {}) as Record<string, unknown>;
+    const originalName = typeof rec.name === 'string' ? rec.name : '';
+    const name = path
+      .basename(originalName.replace(/\\/g, '/'))
+      .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '')
+      .slice(0, 120);
+    const ext = path.extname(name).toLowerCase();
+    const mimeType = UPLOAD_MIME_BY_EXT[ext];
+    if (!name || !mimeType) {
+      throw new HttpError(400, `Tipo de archivo no permitido: ${originalName || '(sin nombre)'}`);
+    }
+    const rawData = typeof rec.dataBase64 === 'string' ? rec.dataBase64 : '';
+    const b64 = rawData.includes(',') ? rawData.slice(rawData.indexOf(',') + 1) : rawData;
+    const bytes = Buffer.from(b64, 'base64');
+    if (bytes.length === 0) throw new HttpError(400, `El archivo ${name} está vacío.`);
+    if (bytes.length > UPLOAD_MAX_BYTES) {
+      throw new HttpError(400, `${name} supera el máximo de 10 MB.`);
+    }
+    decoded.push({ name, ext, mimeType, bytes });
+  }
+
+  await fs.mkdir(storeDir, { recursive: true });
+  const parts: Part[] = [];
+  const meta: UserUploadMeta[] = [];
+  const binaryTotal = decoded
+    .filter((d) => !TEXT_UPLOAD_EXTS.has(d.ext))
+    .reduce((acc, d) => acc + d.bytes.length, 0);
+  const useFilesApi = binaryTotal > INLINE_TOTAL_LIMIT;
+  let aiForUpload: GoogleGenAI | null = null;
+
+  for (const d of decoded) {
+    const storedName = `${Date.now()}-${d.name.replace(/\s+/g, '_')}`;
+    const storedPath = path.resolve(storeDir, storedName);
+    if (isInsideDir(storeDir, storedPath)) {
+      await fs.writeFile(storedPath, d.bytes).catch(() => undefined);
+    }
+    meta.push({ fileName: d.name, mimeType: d.mimeType, size: d.bytes.length });
+
+    if (TEXT_UPLOAD_EXTS.has(d.ext)) {
+      let text = d.bytes.toString('utf-8').replace(/^\uFEFF/, '');
+      let truncatedNote = '';
+      if (text.length > MAX_TEXT_CHARS) {
+        text = text.slice(0, MAX_TEXT_CHARS);
+        truncatedNote = '\n[... contenido truncado por longitud ...]';
+      }
+      parts.push({
+        text: `<archivo_adjunto nombre="${d.name.replace(/"/g, '')}" tipo="${d.mimeType}">\n${text}${truncatedNote}\n</archivo_adjunto>`,
+      });
+      continue;
+    }
+
+    if (useFilesApi) {
+      if (!aiForUpload) {
+        const { apiKey } = await getGeminiConfig(repoRoot, req);
+        if (!apiKey) throw new HttpError(400, 'Falta configurar GEMINI_API_KEY.');
+        aiForUpload = new GoogleGenAI({ apiKey });
+      }
+      const uploaded = await aiForUpload.files.upload({
+        file: new Blob([new Uint8Array(d.bytes)], { type: d.mimeType }),
+        config: { mimeType: d.mimeType, displayName: d.name },
+      });
+      if (uploaded.uri) {
+        parts.push({ text: `Archivo adjunto: ${d.name}` });
+        parts.push({ fileData: { fileUri: uploaded.uri, mimeType: uploaded.mimeType ?? d.mimeType } });
+        continue;
+      }
+    }
+
+    parts.push({ text: `Archivo adjunto: ${d.name}` });
+    parts.push({ inlineData: { mimeType: d.mimeType, data: d.bytes.toString('base64') } });
+  }
+
+  return { parts, meta };
+}
+
+function uploadsMarker(meta?: UserUploadMeta[]): string {
+  if (!meta || meta.length === 0) return '';
+  return `\n[Adjuntos: ${meta.map((m) => m.fileName).join(', ')}]`;
+}
 
 async function executeLocalTool(
   repoRoot: string,
@@ -626,6 +834,48 @@ async function executeLocalTool(
     return { ok: true, fileName, downloadUrl };
   }
 
+  if (toolName === 'guardar_archivo_workspace') {
+    const rawName = typeof args.filename === 'string' ? args.filename : '';
+    const content = typeof args.content === 'string' ? args.content : '';
+    const resumen = typeof args.resumen === 'string' ? args.resumen.trim().slice(0, 140) : '';
+    if (!content.trim()) return { ok: false, error: 'El contenido del archivo está vacío.' };
+    if (Buffer.byteLength(content, 'utf-8') > MAX_WORKSPACE_FILE_BYTES) {
+      return { ok: false, error: 'El archivo supera el máximo de 2 MB.' };
+    }
+    const safePreview = sanitizeWorkspaceFileName(rawName);
+    if (safePreview.endsWith('.json')) {
+      try {
+        JSON.parse(content);
+      } catch {
+        return { ok: false, error: 'El contenido no es un JSON válido. Corregilo y volvé a intentar.' };
+      }
+    }
+
+    await updateBotStatus(botsDir, botSlug, 'working', `Guardando ${safePreview}...`, 80);
+    try {
+      const saved = await saveWorkspaceDeliverable(botsDir, botSlug, rawName, content);
+      attachments.push({
+        botSlug,
+        fileName: saved.fileName,
+        downloadUrl: saved.downloadUrl,
+        relativePath: saved.relativePath,
+        ...(resumen ? { summary: resumen } : {}),
+      });
+      await appendPipelineEvent(botsDir, {
+        type: 'file_ready',
+        from: botSlug,
+        to: 'usuario',
+        text: `Archivo listo: ${saved.fileName}`,
+        fileName: saved.fileName,
+        filePath: saved.relativePath,
+        summary: resumen || 'Entregable guardado en workspace',
+      });
+      return { ok: true, fileName: saved.fileName, downloadUrl: saved.downloadUrl };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo guardar el archivo.' };
+    }
+  }
+
   return { ok: false, error: `Herramienta desconocida: ${toolName}` };
 }
 
@@ -636,6 +886,7 @@ async function runBotTurn(params: {
   userMessage: string;
   history: StoredChatMessage[];
   defaultNotifyTo?: string;
+  extraParts?: Part[];
   req?: IncomingMessage;
 }): Promise<{
   botName: string;
@@ -644,7 +895,7 @@ async function runBotTurn(params: {
   toolsUsed: string[];
   usedModel: string;
 }> {
-  const { repoRoot, botsDir, botSlug, userMessage, history, defaultNotifyTo, req } = params;
+  const { repoRoot, botsDir, botSlug, userMessage, history, defaultNotifyTo, extraParts, req } = params;
   const { apiKey, model } = await getGeminiConfig(repoRoot, req);
   if (!apiKey) {
     throw new Error(
@@ -661,9 +912,9 @@ async function runBotTurn(params: {
 
   const contents: Content[] = history.slice(-14).map((m) => ({
     role: m.role === 'user' ? 'user' : 'model',
-    parts: [{ text: m.text }],
+    parts: [{ text: `${m.text}${uploadsMarker(m.uploads)}` }],
   }));
-  contents.push({ role: 'user', parts: [{ text: userMessage }] });
+  contents.push({ role: 'user', parts: [{ text: userMessage }, ...(extraParts ?? [])] });
 
   let finalReply = '';
   let activeModel = model;
@@ -745,10 +996,18 @@ async function runBotTurn(params: {
   }
 }
 
+const MAX_JSON_BODY_BYTES = 45 * 1024 * 1024;
+
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_JSON_BODY_BYTES) {
+      throw new HttpError(413, 'El mensaje con adjuntos es demasiado grande (máx. 3 archivos de 10 MB).');
+    }
+    chunks.push(buf);
   }
   if (chunks.length === 0) return {};
   return JSON.parse(Buffer.concat(chunks).toString('utf-8')) as Record<string, unknown>;
@@ -773,6 +1032,10 @@ function contentTypeForExt(ext: string): string {
       return 'text/csv; charset=utf-8';
     case '.pdf':
       return 'application/pdf';
+    case '.txt':
+      return 'text/plain; charset=utf-8';
+    case '.html':
+      return 'text/html; charset=utf-8';
     default:
       return 'application/octet-stream';
   }
@@ -860,6 +1123,26 @@ async function saveTeams(repoRoot: string, teams: StoredTeamConfig[]): Promise<v
     JSON.stringify({ teams }, null, 2),
     'utf-8'
   );
+}
+
+/** Quita un bot eliminado de todos los equipos; los equipos que quedan con <2 integrantes se eliminan. */
+export async function removeBotFromTeams(repoRoot: string, slug: string): Promise<void> {
+  const teams = await loadTeams(repoRoot);
+  if (!teams.some((t) => t.memberSlugs.includes(slug))) return;
+  const teamsDir = path.join(repoRoot, 'teams');
+  const next: StoredTeamConfig[] = [];
+  for (const t of teams) {
+    const members = t.memberSlugs.filter((m) => m !== slug);
+    if (members.length >= 2) {
+      next.push({ ...t, memberSlugs: members });
+    } else if (!t.isDefault) {
+      const folder = path.resolve(teamsDir, t.id);
+      if (isInsideDir(teamsDir, folder)) {
+        await fs.rm(folder, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  }
+  await saveTeams(repoRoot, next);
 }
 
 async function resolveTeamHistoryPath(
@@ -1022,6 +1305,59 @@ export async function handleChatApiRequest(
     return true;
   }
 
+  if (urlObj.pathname.startsWith('/api/teams/') && req.method === 'PUT') {
+    const teamId = decodeURIComponent(urlObj.pathname.replace('/api/teams/', '')).trim();
+    if (!/^[a-z0-9-_]+$/i.test(teamId)) {
+      sendJson(res, 400, { error: 'Identificador de equipo inválido.' });
+      return true;
+    }
+    const existingTeams = await loadTeams(repoRoot);
+    const current = existingTeams.find((t) => t.id === teamId);
+    if (!current) {
+      sendJson(res, 404, { error: 'Equipo no encontrado.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const rawMembers = Array.isArray(body.memberSlugs) ? body.memberSlugs : current.memberSlugs;
+    const memberSlugs = Array.from(
+      new Set(
+        rawMembers
+          .filter((s): s is string => typeof s === 'string' && /^[a-z0-9-_]+$/i.test(s.trim()))
+          .map((s) => s.trim())
+      )
+    );
+    const validMembers: string[] = [];
+    for (const slug of memberSlugs) {
+      const dir = path.resolve(botsDir, slug);
+      if (!isInsideDir(botsDir, dir)) continue;
+      try {
+        await fs.access(dir);
+        validMembers.push(slug);
+      } catch {
+        // Bot inexistente: se ignora
+      }
+    }
+    if (validMembers.length < 2) {
+      sendJson(res, 400, { error: 'Un equipo necesita al menos 2 bots existentes.' });
+      return true;
+    }
+    const rawName = typeof body.name === 'string' ? body.name.trim() : '';
+    const memberNames = await Promise.all(validMembers.map((s) => readBotDisplayName(botsDir, s)));
+    const routingRule =
+      typeof body.routingRule === 'string' ? body.routingRule.trim() : current.routingRule ?? '';
+    const updated: StoredTeamConfig = {
+      ...current,
+      name: (rawName || memberNames.join(' + ')).slice(0, 80),
+      memberSlugs: validMembers,
+      ...(routingRule ? { routingRule } : {}),
+    };
+    if (!routingRule) delete updated.routingRule;
+    const nextTeams = existingTeams.map((t) => (t.id === teamId ? updated : t));
+    await saveTeams(repoRoot, nextTeams);
+    sendJson(res, 200, { ok: true, team: updated, teams: nextTeams });
+    return true;
+  }
+
   if (urlObj.pathname.startsWith('/api/teams/') && req.method === 'DELETE') {
     const teamId = decodeURIComponent(urlObj.pathname.replace('/api/teams/', '')).trim();
     if (!/^[a-z0-9-_]+$/i.test(teamId) || teamId === DEFAULT_TEAM_ID) {
@@ -1116,12 +1452,27 @@ export async function handleChatApiRequest(
   if (urlObj.pathname === '/api/chat' && req.method === 'POST') {
     const body = await readJsonBody(req);
     const botSlug = typeof body.botSlug === 'string' ? body.botSlug.trim() : '';
-    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    const hasUploads = Array.isArray(body.uploads) && body.uploads.length > 0;
+    const message =
+      (typeof body.message === 'string' ? body.message.trim() : '') ||
+      (hasUploads ? 'Analizá el archivo adjunto.' : '');
 
     if (!/^[a-z0-9-_]+$/i.test(botSlug) || !message) {
       sendJson(res, 400, { error: 'botSlug y message son obligatorios.' });
       return true;
     }
+    const botDirAbs = path.resolve(botsDir, botSlug);
+    if (!isInsideDir(botsDir, botDirAbs)) {
+      sendJson(res, 403, { error: 'Ruta fuera de bots/' });
+      return true;
+    }
+
+    const prepared = await prepareUploads(
+      body.uploads,
+      path.join(botDirAbs, 'workspace', '_adjuntos'),
+      repoRoot,
+      req
+    );
 
     const historyPath = path.join(botsDir, botSlug, 'chat_history.json');
     const existingHistory = await readHistoryFile(historyPath);
@@ -1139,6 +1490,7 @@ export async function handleChatApiRequest(
       botSlug,
       userMessage: message,
       history: existingHistory,
+      extraParts: prepared.parts,
       req,
     });
 
@@ -1146,6 +1498,7 @@ export async function handleChatApiRequest(
       id: `msg-${Date.now()}-u`,
       role: 'user',
       text: message,
+      ...(prepared.meta.length > 0 ? { uploads: prepared.meta } : {}),
       timestamp: nowIso(),
     };
     const botEntry: StoredChatMessage = {
@@ -1169,6 +1522,7 @@ export async function handleChatApiRequest(
       attachments: result.attachments,
       toolsUsed: result.toolsUsed,
       message: botEntry,
+      userMessage: userEntry,
     });
     return true;
   }
@@ -1179,7 +1533,10 @@ export async function handleChatApiRequest(
     req.method === 'POST'
   ) {
     const body = await readJsonBody(req);
-    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    const hasUploads = Array.isArray(body.uploads) && body.uploads.length > 0;
+    const message =
+      (typeof body.message === 'string' ? body.message.trim() : '') ||
+      (hasUploads ? 'Analicen el archivo adjunto.' : '');
     const requestedTeamId =
       typeof body.teamId === 'string' && /^[a-z0-9-_]+$/i.test(body.teamId.trim())
         ? body.teamId.trim()
@@ -1195,11 +1552,20 @@ export async function handleChatApiRequest(
     const memberSlugs = team?.memberSlugs?.length ? team.memberSlugs : ['raul', 'jose'];
     const historyPath = await resolveTeamHistoryPath(repoRoot, botsDir, team?.id ?? DEFAULT_TEAM_ID);
     const existingHistory = await readHistoryFile(historyPath);
+    const teamsRoot = path.join(repoRoot, 'teams');
+    const uploadDir = path.resolve(teamsRoot, (team?.id ?? DEFAULT_TEAM_ID).replace(/[^a-z0-9-_]/gi, ''), '_adjuntos');
+    if (!isInsideDir(teamsRoot, uploadDir)) {
+      sendJson(res, 403, { error: 'Ruta fuera de teams/' });
+      return true;
+    }
+    const prepared = await prepareUploads(body.uploads, uploadDir, repoRoot, req);
+    const extraParts = prepared.parts;
 
     const userEntry: StoredChatMessage = {
       id: `team-${Date.now()}-u`,
       role: 'user',
       text: message,
+      ...(prepared.meta.length > 0 ? { uploads: prepared.meta } : {}),
       timestamp: nowIso(),
     };
 
@@ -1235,6 +1601,7 @@ export async function handleChatApiRequest(
             : `${message}\n\n[Nota de coordinación: si generás el Excel con generar_excel_gastos, pasá notify_to="jose" para transferírselo en vivo a José.]`,
           history: existingHistory,
           defaultNotifyTo: onlyRaul ? undefined : 'jose',
+          extraParts,
           req,
         });
 
@@ -1263,6 +1630,7 @@ export async function handleChatApiRequest(
           botSlug: 'jose',
           userMessage: `${message}${raulContext}`,
           history: [...existingHistory, ...newBotEntries],
+          extraParts,
           req,
         });
 
@@ -1325,6 +1693,7 @@ export async function handleChatApiRequest(
           botSlug: member.slug,
           userMessage: `${message}${priorContributions}\n${handoffInstruction}`,
           history: [...existingHistory, ...newBotEntries],
+          extraParts,
           defaultNotifyTo: nextMember?.slug,
           req,
         });
@@ -1344,7 +1713,11 @@ export async function handleChatApiRequest(
     }
 
     await writeHistoryFile(historyPath, [...existingHistory, userEntry, ...newBotEntries]);
-    sendJson(res, 200, { messages: newBotEntries, teamId: team?.id ?? DEFAULT_TEAM_ID });
+    sendJson(res, 200, {
+      messages: newBotEntries,
+      userMessage: userEntry,
+      teamId: team?.id ?? DEFAULT_TEAM_ID,
+    });
     return true;
   }
 

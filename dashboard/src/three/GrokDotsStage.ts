@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { BotInfo, PipelineEvent } from '../types';
 import { BotCharacter3D } from './BotCharacter3D';
 import { setupStudioLighting, type StudioRig } from './studioLighting';
-import { isDarkColor } from '../utils/colorContrast';
+import { isDarkColor, type ThemeMode } from '../utils/colorContrast';
 
 const BEAM_SPARKS = 16;
 
@@ -21,6 +21,7 @@ export type StageLayoutMode = 'spotlight' | 'swarm';
 
 export interface StageCallbacks {
   layoutMode?: StageLayoutMode;
+  theme?: ThemeMode;
   onSelectBot?: (slug: string) => void;
   onHoverBot?: (slug: string | null) => void;
   onProjectUpdate?: (anchors: ProjectedBotAnchor[]) => void;
@@ -121,9 +122,11 @@ export class GrokDotsStage {
     this.callbacks = callbacks;
     this.layoutMode = callbacks.layoutMode ?? 'swarm';
 
+    const initialTheme: ThemeMode = callbacks.theme ?? 'dark';
+    const bgHex = initialTheme === 'light' ? '#F1F5F9' : '#0B0D13';
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#0B0D13');
-    this.scene.fog = new THREE.Fog('#0B0D13', 16, 36);
+    this.scene.background = new THREE.Color(bgHex);
+    this.scene.fog = new THREE.Fog(bgHex, 18, 40);
 
     const width = Math.max(container.clientWidth, 1);
     const height = Math.max(container.clientHeight, 1);
@@ -144,11 +147,11 @@ export class GrokDotsStage {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = initialTheme === 'light' ? 1.02 : 1.06;
     container.appendChild(this.renderer.domElement);
 
     // Estudio fotográfico PBR (RoomEnvironment + 3 luces + suelo mate)
-    this.studioRig = setupStudioLighting(this.scene, this.renderer);
+    this.studioRig = setupStudioLighting(this.scene, this.renderer, initialTheme);
 
     this.sharedHitGeo = new THREE.SphereGeometry(1.12, 16, 12);
 
@@ -219,6 +222,14 @@ export class GrokDotsStage {
     if (this.layoutMode === mode) return;
     this.layoutMode = mode;
     this.layoutBots();
+  }
+
+  public setTheme(theme: ThemeMode): void {
+    const bgHex = theme === 'light' ? '#F1F5F9' : '#0B0D13';
+    this.scene.background = new THREE.Color(bgHex);
+    this.scene.fog = new THREE.Fog(bgHex, 18, 40);
+    this.renderer.toneMappingExposure = theme === 'light' ? 1.02 : 1.06;
+    this.studioRig.setTheme(theme);
   }
 
   public syncBots(botList: BotInfo[]): void {

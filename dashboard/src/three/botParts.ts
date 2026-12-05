@@ -1562,16 +1562,26 @@ export function buildPedestal(palette: BotMaterialPalette): BuiltPedestalParts {
 
 export function buildCelebrationParticles(recipe: BotToyRecipe): THREE.Mesh[] {
   const particles: THREE.Mesh[] = [];
-  const colors = [recipe.primaryColor, recipe.emissiveColor, '#FDE047', '#38BDF8', '#6EE7B7'];
-  const geo = new THREE.OctahedronGeometry(0.055, 0);
+  const colors = [
+    recipe.primaryColor,
+    recipe.emissiveColor,
+    recipe.primaryColor,
+    '#FDE047',
+    '#38BDF8',
+    '#F472B6',
+    '#6EE7B7',
+    recipe.emissiveColor,
+  ];
+  const sparkGeo = new THREE.OctahedronGeometry(0.058, 0);
+  const confettiGeo = new THREE.BoxGeometry(0.095, 0.045, 0.018);
 
-  for (let i = 0; i < 5; i += 1) {
+  for (let i = 0; i < 10; i += 1) {
     const mat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(colors[i % colors.length]),
       transparent: true,
       opacity: 0,
     });
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Mesh(i % 2 === 0 ? sparkGeo : confettiGeo, mat);
     mesh.visible = false;
     particles.push(mesh);
   }

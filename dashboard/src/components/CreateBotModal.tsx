@@ -10,6 +10,8 @@ import { getReadableAccentColor } from '../utils/colorContrast';
 import { HeaderBotStage3D } from './HeaderBotStage3D';
 
 interface CreateBotModalProps {
+  /** Si se pasa, el modal funciona en modo edición (PUT /api/bots/:slug) */
+  initial?: BotInfo | null;
   onCreated: (bot: BotInfo) => void;
   onClose: () => void;
 }
@@ -62,16 +64,19 @@ const ACCESSORY_OPTIONS: Array<{ value: '' | ToyHeadAccessory; label: string }> 
   { value: 'articulatedTab', label: 'Pestaña Articulada' },
 ];
 
-export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
-  const [name, setName] = useState('');
-  const [role, setRole] = useState('');
+export function CreateBotModal({ initial, onCreated, onClose }: CreateBotModalProps) {
+  const isEdit = Boolean(initial);
+  const [name, setName] = useState(initial?.name ?? '');
+  const [role, setRole] = useState(initial ? initial.editableRole ?? initial.role : '');
   const [personality, setPersonality] = useState(
-    'Cercana, curiosa y directa en español rioplatense claro'
+    initial ? initial.personality ?? '' : 'Cercana, curiosa y directa en español rioplatense claro'
   );
-  const [color, setColor] = useState('#06B6D4');
-  const [bodyType, setBodyType] = useState<'' | ToyBodyType>('');
-  const [faceStyle, setFaceStyle] = useState<'' | ToyFaceStyle>('');
-  const [headAccessory, setHeadAccessory] = useState<'' | ToyHeadAccessory>('');
+  const [color, setColor] = useState((initial?.status.color ?? '#06B6D4').toUpperCase());
+  const [bodyType, setBodyType] = useState<'' | ToyBodyType>(initial?.status.bodyType ?? '');
+  const [faceStyle, setFaceStyle] = useState<'' | ToyFaceStyle>(initial?.status.faceStyle ?? '');
+  const [headAccessory, setHeadAccessory] = useState<'' | ToyHeadAccessory>(
+    initial?.status.headAccessory ?? ''
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -107,8 +112,8 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
     setSubmitting(true);
     setError(null);
     try {
-      const res = await fetch('/api/bots', {
-        method: 'POST',
+      const res = await fetch(isEdit && initial ? `/api/bots/${encodeURIComponent(initial.slug)}` : '/api/bots', {
+        method: isEdit ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: name.trim(),
@@ -122,12 +127,12 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
       });
       const data = (await res.json()) as { ok?: boolean; bot?: BotInfo; error?: string };
       if (!res.ok || !data.bot) {
-        throw new Error(data.error || 'No se pudo crear el bot.');
+        throw new Error(data.error || (isEdit ? 'No se pudieron guardar los cambios.' : 'No se pudo crear el bot.'));
       }
       onCreated(data.bot);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error creando el bot.');
+      setError(err instanceof Error ? err.message : isEdit ? 'Error guardando el bot.' : 'Error creando el bot.');
     } finally {
       setSubmitting(false);
     }
@@ -135,6 +140,7 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
 
   const previewBots = useMemo<BotInfo[]>(() => {
     const slug =
+      initial?.slug ||
       name
         .trim()
         .toLowerCase()
@@ -159,6 +165,7 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
           bodyType: bodyType || undefined,
           faceStyle: faceStyle || undefined,
           headAccessory: headAccessory || undefined,
+          floatingProp: initial?.status.floatingProp,
           updatedAt: null,
         },
       },
@@ -174,9 +181,11 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
           <div className="modal-title-group">
             <HeaderBotStage3D bots={previewBots} size={76} />
             <div>
-              <h2>Crear Bot Nuevo</h2>
+              <h2>{isEdit ? `Editar a ${initial?.name ?? 'bot'}` : 'Crear Bot Nuevo'}</h2>
               <p className="modal-subtitle">
-                Vista previa en vivo · Genera carpeta, AGENTS.md y Designer Toy 3D
+                {isEdit
+                  ? 'Vista previa en vivo · Actualiza AGENTS.md y su Designer Toy 3D'
+                  : 'Vista previa en vivo · Genera carpeta, AGENTS.md y Designer Toy 3D'}
               </p>
             </div>
           </div>
@@ -309,12 +318,12 @@ export function CreateBotModal({ onCreated, onClose }: CreateBotModalProps) {
               {submitting ? (
                 <>
                   <Loader2 size={14} className="spin" />
-                  <span>Creando...</span>
+                  <span>{isEdit ? 'Guardando...' : 'Creando...'}</span>
                 </>
               ) : (
                 <>
                   <Sparkles size={14} />
-                  <span>Crear Bot 3D</span>
+                  <span>{isEdit ? 'Guardar cambios' : 'Crear Bot 3D'}</span>
                 </>
               )}
             </button>

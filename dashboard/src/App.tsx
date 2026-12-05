@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { PanelLeftOpen } from 'lucide-react';
 import { ApiKeyModal } from './components/ApiKeyModal';
 import { CreateBotModal } from './components/CreateBotModal';
 import { CreateTeamModal } from './components/CreateTeamModal';
 import { ChatPanel } from './components/ChatPanel';
-import { getReadableAccentColor } from './utils/colorContrast';
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { getReadableAccentColor, type ThemeMode } from './utils/colorContrast';
 import {
   LeftNavRail,
   type ChatMode,
@@ -81,6 +83,22 @@ export function App() {
   const [selectedTeamId, setSelectedTeamId] = useState<string>('raul-jose');
   const [drawerTab, setDrawerTab] = useState<DrawerTab | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      return window.localStorage.getItem('kubo_theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem('kubo_theme', theme);
+    } catch {
+      // Ignorar errores de almacenamiento
+    }
+  }, [theme]);
 
   const [apiKeyConfigured, setApiKeyConfigured] = useState(() => Boolean(getStoredGeminiKey()));
   const [geminiModel, setGeminiModel] = useState(
@@ -89,6 +107,11 @@ export function App() {
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
   const [showCreateBotModal, setShowCreateBotModal] = useState(false);
   const [showCreateTeamModal, setShowCreateTeamModal] = useState(false);
+  const [editingBot, setEditingBot] = useState<BotInfo | null>(null);
+  const [editingTeam, setEditingTeam] = useState<TeamConfig | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<
+    { kind: 'bot' | 'team'; id: string; name: string } | null
+  >(null);
 
   const [demoMode, setDemoMode] = useState(false);
   const [demoTick, setDemoTick] = useState(0);
@@ -265,7 +288,7 @@ export function App() {
   }, [chatMode, activeTeam, displayedBots, selectedBot]);
 
   const ambientThemeStyle = useMemo<CSSProperties>(() => {
-    const readable = getReadableAccentColor(activeThemeHex);
+    const readable = getReadableAccentColor(activeThemeHex, theme);
     const { r, g, b } = readable.rgb;
     return {
       '--bot-accent': readable.accent,
@@ -278,7 +301,7 @@ export function App() {
       '--bot-surface-border': readable.surfaceBorder,
       '--bot-user-text': readable.textColor,
     } as CSSProperties;
-  }, [activeThemeHex]);
+  }, [activeThemeHex, theme]);
 
   const handleSelectBot = (slug: string) => {
     setSelectedSlug(slug);
@@ -304,6 +327,49 @@ export function App() {
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    const { kind, id } = pendingDelete;
+    const endpoint =
+      kind === 'bot'
+        ? `/api/bots/${encodeURIComponent(id)}`
+        : `/api/teams/${encodeURIComponent(id)}`;
+    const res = await fetch(endpoint, { method: 'DELETE', cache: 'no-store' });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      teams?: TeamConfig[];
+    };
+    if (!res.ok) throw new Error(data.error || 'No se pudo eliminar.');
+
+    if (kind === 'bot') {
+      const remaining = orderedBots.filter((b) => b.slug !== id);
+      setLiveBots((prev) => prev.filter((b) => b.slug !== id));
+      if (selectedSlug === id || selectedBot?.slug === id) {
+        setSelectedSlug(remaining[0]?.slug ?? null);
+        setChatMode('direct');
+      }
+      // Refrescar equipos: el bot eliminado se quita de los equipos
+      fetch('/api/teams', { cache: 'no-store' })
+        .then((r) => r.json())
+        .then((d: { teams?: TeamConfig[] }) => {
+          if (Array.isArray(d.teams) && d.teams.length > 0) setTeams(d.teams);
+        })
+        .catch(() => undefined);
+    } else {
+      const nextTeams = Array.isArray(data.teams)
+        ? data.teams
+        : teams.filter((t) => t.id !== id);
+      setTeams(nextTeams.length > 0 ? nextTeams : [FALLBACK_DEFAULT_TEAM]);
+      if (selectedTeamId === id) {
+        setSelectedTeamId(nextTeams[0]?.id ?? FALLBACK_DEFAULT_TEAM.id);
+        if (chatMode === 'team') {
+          setChatMode('direct');
+        }
+      }
+    }
+    setPendingDelete(null);
+  };
+
   const handleMemorySaved = (slug: string, newContent: string) => {
     setLiveBots((prev) =>
       prev.map((b) => (b.slug === slug ? { ...b, memoria: newContent } : b))
@@ -312,6 +378,18 @@ export function App() {
 
   return (
     <div className="fb-app-shell">
+      {!sidebarOpen && (
+        <button
+          type="button"
+          className="kubo-sidebar-expand-fab"
+          onClick={() => setSidebarOpen(true)}
+          title="Mostrar panel lateral"
+          aria-label="Mostrar panel lateral"
+        >
+          <PanelLeftOpen size={16} />
+        </button>
+      )}
+
       <LeftNavRail
         bots={displayedBots}
         teams={teams}
@@ -320,15 +398,38 @@ export function App() {
         chatMode={chatMode}
         viewMode={viewMode}
         collapsed={!sidebarOpen}
+        theme={theme}
         apiKeyConfigured={apiKeyConfigured}
         geminiModel={geminiModel}
         connected={connected}
         onSelectBot={handleSelectBot}
         onSelectTeam={handleSelectTeam}
         onToggleSwarm={() => setViewMode((m) => (m === 'swarm' ? 'chat' : 'swarm'))}
+        onCollapseSidebar={() => setSidebarOpen(false)}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenCreateBot={() => setShowCreateBotModal(true)}
         onOpenCreateTeam={() => setShowCreateTeamModal(true)}
         onOpenApiKey={() => setShowApiKeyModal(true)}
+        onEditBot={(slug) => {
+          const target = liveBots.find((b) => b.slug === slug);
+          if (target) setEditingBot(target);
+        }}
+        onDeleteBot={(slug) => {
+          const target = liveBots.find((b) => b.slug === slug);
+          if (target && !target.isBase) {
+            setPendingDelete({ kind: 'bot', id: slug, name: target.name });
+          }
+        }}
+        onEditTeam={(teamId) => {
+          const target = teams.find((t) => t.id === teamId);
+          if (target) setEditingTeam(target);
+        }}
+        onDeleteTeam={(teamId) => {
+          const target = teams.find((t) => t.id === teamId);
+          if (target && !target.isDefault) {
+            setPendingDelete({ kind: 'team', id: teamId, name: target.name });
+          }
+        }}
       />
 
       {viewMode === 'swarm' ? (
@@ -336,7 +437,8 @@ export function App() {
           bots={displayedBots}
           events={displayedEvents}
           selectedSlug={selectedBot?.slug ?? selectedSlug}
-          connected={connected}
+          theme={theme}
+          sidebarOpen={sidebarOpen}
           demoMode={demoMode}
           onToggleDemo={() => setDemoMode((v) => !v)}
           onSelectBot={handleSelectBot}
@@ -353,6 +455,7 @@ export function App() {
             filesCount={activeBotFiles.length}
             activeDrawerTab={drawerTab}
             sidebarOpen={sidebarOpen}
+            theme={theme}
             apiKeyConfigured={apiKeyConfigured}
             onToggleSidebar={() => setSidebarOpen((v) => !v)}
             onOpenFiles={() =>
@@ -418,6 +521,42 @@ export function App() {
             setViewMode('chat');
           }}
           onClose={() => setShowCreateTeamModal(false)}
+        />
+      )}
+
+      {editingBot && (
+        <CreateBotModal
+          key={`edit-${editingBot.slug}`}
+          initial={editingBot}
+          onCreated={(updated) => {
+            setLiveBots((prev) => prev.map((b) => (b.slug === updated.slug ? updated : b)));
+          }}
+          onClose={() => setEditingBot(null)}
+        />
+      )}
+
+      {editingTeam && (
+        <CreateTeamModal
+          key={`edit-team-${editingTeam.id}`}
+          bots={displayedBots}
+          initial={editingTeam}
+          onCreated={(updated) => {
+            setTeams((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+          }}
+          onClose={() => setEditingTeam(null)}
+        />
+      )}
+
+      {pendingDelete && (
+        <ConfirmDialog
+          title={`¿Eliminar a ${pendingDelete.name}?`}
+          description={
+            pendingDelete.kind === 'bot'
+              ? 'Se borra su carpeta completa (AGENTS.md, memoria, historial de chat y archivos de su workspace). Esta acción no se puede deshacer.'
+              : 'Se borra el equipo y su historial de chat. Los bots integrantes no se tocan.'
+          }
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setPendingDelete(null)}
         />
       )}
     </div>

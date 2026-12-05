@@ -1,49 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Activity,
-  ArrowLeft,
-  ArrowRight,
-  ChevronDown,
-  ChevronUp,
-  FileSpreadsheet,
-  MessageSquare,
-  Radio,
-  Sparkles,
-} from 'lucide-react';
+import { Activity, ArrowLeft, Sparkles } from 'lucide-react';
 import { GrokDotsStage, type ProjectedBotAnchor } from '../three/GrokDotsStage';
 import { STATE_META, type BotInfo, type PipelineEvent } from '../types';
+import type { ThemeMode } from '../utils/colorContrast';
 
 interface SwarmStageViewProps {
   bots: BotInfo[];
   events: PipelineEvent[];
   selectedSlug: string | null;
-  connected: boolean;
+  theme?: ThemeMode;
+  sidebarOpen?: boolean;
   demoMode: boolean;
   onToggleDemo: () => void;
   onSelectBot: (slug: string) => void;
   onBackToChat: () => void;
 }
 
-function formatShortTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString('es-AR', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
-
-function labelForActor(slug: string, bots: BotInfo[]): string {
-  if (slug === 'usuario') return 'Usuario';
-  return bots.find((b) => b.slug === slug)?.name ?? slug;
-}
-
 function shortRole(role: string): string {
-  const clean = role
-    .replace(/^Sos\s+[^,.—–-]+[,—–-]\s*/i, '')
-    .replace(/^Sos\s+/i, '')
-    .replace(/^especialista\s+dedicado\s+a:\s*/i, '')
+  const clean = (role || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^(?:Sos|Soy|Eres)\s+[^,.—–:\-]{1,42}[,.—–:\-]\s*/i, '')
+    .replace(/^(?:Sos|Soy|Eres)\s+(?:un|una)?\s*/i, '')
+    .replace(/^(?:especialista|asistente|experto|experta|bot)\s+(?:dedicado|dedicada|enfocado|enfocada|en)\s*(?:a)?\s*[:;\-—–]?\s*/i, '')
+    .replace(/^[:;\-—–,\s]+/, '')
     .split(/[.;]/)[0]
     ?.trim();
   if (!clean) return 'Especialista';
@@ -55,7 +34,8 @@ export function SwarmStageView({
   bots,
   events,
   selectedSlug,
-  connected,
+  theme = 'dark',
+  sidebarOpen = true,
   demoMode,
   onToggleDemo,
   onSelectBot,
@@ -68,7 +48,6 @@ export function SwarmStageView({
   const onSelectBotRef = useRef(onSelectBot);
   onSelectBotRef.current = onSelectBot;
 
-  const [commsCollapsed, setCommsCollapsed] = useState(false);
   const [hoveredSlug, setHoveredSlug] = useState<string | null>(null);
   const hoveredSlugRef = useRef<string | null>(null);
   hoveredSlugRef.current = hoveredSlug;
@@ -90,6 +69,7 @@ export function SwarmStageView({
     if (!canvasHostRef.current) return;
     const stage = new GrokDotsStage(canvasHostRef.current, {
       layoutMode: 'swarm',
+      theme,
       onSelectBot: (slug) => onSelectBotRef.current(slug),
       onHoverBot: (slug) => setHoveredSlug(slug),
       onProjectUpdate: (anchors: ProjectedBotAnchor[]) => {
@@ -117,7 +97,7 @@ export function SwarmStageView({
       stage.dispose();
       stageRef.current = null;
     };
-    // Se instancia una sola vez mientras Vista Swarm 3D está montada
+    // Se instancia una sola vez mientras Tu baúl de Kubos está montado
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -132,6 +112,10 @@ export function SwarmStageView({
   useEffect(() => {
     stageRef.current?.setSelectedSlug(selectedSlug);
   }, [selectedSlug]);
+
+  useEffect(() => {
+    stageRef.current?.setTheme(theme);
+  }, [theme]);
 
   const activeCount = bots.filter(
     (b) => b.status.state === 'working' || b.status.state === 'thinking'
@@ -188,22 +172,15 @@ export function SwarmStageView({
           })}
         </div>
 
-        <header className="top-hud">
+        <header className={`top-hud ${!sidebarOpen ? 'sidebar-collapsed' : ''}`}>
           <div className="brand-block">
-            <div className="brand-pill">
-              <Radio size={14} className={connected ? 'pulse-live' : ''} />
-              <span>{connected ? 'TUS BOTS · ESTUDIO 3D' : 'DESCONECTADO'}</span>
-            </div>
-            <h1>Tus Bots · Estudio 3D</h1>
-            <p className="hud-subtitle">
-              Hacé clic en cualquier Designer Toy 3D para abrir su conversación directa
-            </p>
+            <h1>Tu baúl de Kubos</h1>
           </div>
 
           <div className="hud-actions">
             <div className="stat-chip">
-              <Activity size={14} />
-              <span>{bots.length} bots</span>
+              <Activity size={13} />
+              <span>{bots.length} Kubos</span>
               {activeCount > 0 && <strong className="accent-purple">· {activeCount} activos</strong>}
               {approvalCount > 0 && (
                 <strong className="accent-amber">· {approvalCount} esperando OK</strong>
@@ -212,12 +189,13 @@ export function SwarmStageView({
 
             <button
               type="button"
-              className={`demo-toggle ${demoMode ? 'active' : ''}`}
+              className={`demo-toggle demo-icon-toggle ${demoMode ? 'active' : ''}`}
               onClick={onToggleDemo}
-              title="Simula a Raúl transfiriendo el Excel a José y a todo el swarm en actividad"
+              title={demoMode ? 'Desactivar simulación Swarm' : 'Simular Swarm en vivo'}
+              aria-label={demoMode ? 'Desactivar simulación Swarm' : 'Simular Swarm'}
             >
               <Sparkles size={14} />
-              <span>{demoMode ? 'Modo Demo ON' : 'Simular Swarm'}</span>
+              {demoMode && <span>Demo</span>}
             </button>
 
             <button
@@ -231,59 +209,6 @@ export function SwarmStageView({
           </div>
         </header>
       </div>
-
-      {/* Consola inferior de Coordinación en Vivo siempre disponible en Vista Swarm */}
-      <section
-        className={`comms-dock ${commsCollapsed ? 'collapsed' : ''}`}
-        aria-label="Consola de Coordinación en Vivo"
-      >
-        <div className="comms-header">
-          <div className="comms-header-title">
-            <MessageSquare size={13} />
-            <span>Coordinación en Vivo</span>
-            <span className="comms-count">{events.length}</span>
-          </div>
-          <button
-            type="button"
-            className="comms-collapse-btn"
-            onClick={() => setCommsCollapsed((v) => !v)}
-            title={commsCollapsed ? 'Expandir consola' : 'Minimizar consola'}
-          >
-            {commsCollapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-          </button>
-        </div>
-
-        {!commsCollapsed &&
-          (events.length === 0 ? (
-            <p className="comms-empty-hint">
-              Sin transferencias recientes. Tocá &quot;Simular Swarm&quot; o usá el modo Equipo (Raúl +
-              José) para ver archivos viajando en 3D.
-            </p>
-          ) : (
-            <div className="comms-list">
-              {events.slice(-3).map((ev) => (
-                <div
-                  key={ev.id}
-                  className={`comms-bubble ${ev.type === 'file_transfer' ? 'transfer' : ''}`}
-                >
-                  <div className="comms-route">
-                    <strong>{labelForActor(ev.from, bots)}</strong>
-                    <ArrowRight size={11} />
-                    <strong>{labelForActor(ev.to, bots)}</strong>
-                    {ev.fileName && (
-                      <span className="comms-file-pill">
-                        <FileSpreadsheet size={11} />
-                        {ev.fileName}
-                      </span>
-                    )}
-                    <span className="comms-time">{formatShortTime(ev.timestamp)}</span>
-                  </div>
-                  <p className="comms-text">{ev.text}</p>
-                </div>
-              ))}
-            </div>
-          ))}
-      </section>
     </main>
   );
 }

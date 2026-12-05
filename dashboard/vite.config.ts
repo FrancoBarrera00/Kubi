@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleChatApiRequest } from './server/chatApi';
+import { handleChatApiRequest, HttpError, removeBotFromTeams } from './server/chatApi';
 
 const PALETTE = [
   '#38BDF8',
@@ -209,7 +209,94 @@ const VALID_STATES = new Set([
   'done',
 ]);
 
-const DELIVERABLE_EXTENSIONS = new Set(['.xlsx', '.md', '.csv', '.pdf']);
+const DELIVERABLE_EXTENSIONS = new Set(['.xlsx', '.md', '.csv', '.pdf', '.txt', '.json', '.html']);
+// Archivos internos de coordinación que no son entregables para el usuario
+const INTERNAL_WORKSPACE_FILES = new Set(['ultimo_balance.json']);
+
+// Los 6 bots base del template público: se pueden editar, pero no eliminar desde la UI
+const BASE_BOT_SLUGS = new Set([
+  'asistente-personal',
+  'creador-contenido',
+  'investigador-grokar',
+  'organizador-descargas',
+  'raul',
+  'jose',
+]);
+
+function cleanSingleLine(value: unknown, max: number): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/^#+\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+function parseEditableFields(markdown: string, slug: string) {
+  const titleMatch = markdown.match(/^#\s+(?:Bot:\s*)?(.+)$/m);
+  const name = titleMatch ? titleMatch[1].trim() : titleFromSlug(slug);
+  const roleSec = markdown.match(/##\s+Rol[^\n]*\r?\n+([^\n#][^\n]*)/i);
+  const roleParagraph = roleSec ? roleSec[1].trim() : '';
+  const generated = roleParagraph.match(/especialista dedicado a:\s*(.+)$/i);
+  const role = generated ? generated[1].trim() : roleParagraph.replace(/\*\*/g, '').trim();
+  const persSec = markdown.match(/##\s+Personalidad[^\n]*\r?\n+-\s*([^\n]+)/i);
+  const personality = persSec ? persSec[1].trim() : '';
+  return { name, role, personality, isGenerated: Boolean(generated) };
+}
+
+/** Edita AGENTS.md de forma quirúrgica: solo título, párrafo de Rol y primer bullet de Personalidad. */
+function applyAgentsEdit(
+  markdown: string,
+  slug: string,
+  next: { name: string; role: string; personality: string }
+): string {
+  const orig = parseEditableFields(markdown, slug);
+  let out = markdown || `# Bot: ${next.name || titleFromSlug(slug)}\n`;
+  const name = next.name || orig.name;
+
+  if (next.name && next.name !== orig.name) {
+    if (/^#\s+.+$/m.test(out)) {
+      out = out.replace(/^#\s+(?:Bot:\s*)?.+$/m, () => `# Bot: ${name}`);
+    } else {
+      out = `# Bot: ${name}\n\n${out}`;
+    }
+    out = out.split(`**${orig.name}**`).join(`**${name}**`);
+  }
+
+  if (next.role && next.role !== orig.role) {
+    const paragraph = orig.isGenerated || !orig.role
+      ? `Sos **${name}**, especialista dedicado a: ${next.role}`
+      : next.role;
+    if (/##\s+Rol[^\n]*\r?\n+[^\n#][^\n]*/i.test(out)) {
+      out = out.replace(/(##\s+Rol[^\n]*\r?\n+)[^\n#][^\n]*/i, (_m, heading: string) => `${heading}${paragraph}`);
+    } else {
+      out = out.replace(/^(#\s+.+\r?\n)/m, (_m, title: string) => `${title}\n## Rol y Especialidad\n${paragraph}\n`);
+    }
+    out = out.replace(
+      /(Ejecutar con rigor todo lo relacionado con:\s*)[^\n]+/,
+      (_m, prefix: string) => `${prefix}${next.role}`
+    );
+  }
+
+  if (next.personality && next.personality !== orig.personality) {
+    if (/##\s+Personalidad[^\n]*\r?\n+-\s*[^\n]+/i.test(out)) {
+      out = out.replace(
+        /(##\s+Personalidad[^\n]*\r?\n+-\s*)[^\n]+/i,
+        (_m, prefix: string) => `${prefix}${next.personality}`
+      );
+    } else if (/##\s+Rol[^\n]*\r?\n+[^\n#][^\n]*/i.test(out)) {
+      out = out.replace(
+        /(##\s+Rol[^\n]*\r?\n+[^\n#][^\n]*)/i,
+        (_m, block: string) => `${block}\n\n## Personalidad y Tono\n- ${next.personality}`
+      );
+    } else {
+      out = `${out.trimEnd()}\n\n## Personalidad y Tono\n- ${next.personality}\n`;
+    }
+  }
+
+  return out;
+}
 
 function hashSlug(slug: string): number {
   let hash = 0;
@@ -309,6 +396,7 @@ async function readBotsAndFiles(repoRoot: string, botsDir: string) {
         agentsMd = '';
       }
       const { name, role, skills } = parseAgentsMd(agentsMd, slug);
+      const editable = parseEditableFields(agentsMd, slug);
 
       let memoria = '';
       try {
@@ -411,7 +499,7 @@ async function readBotsAndFiles(repoRoot: string, botsDir: string) {
 
         for (const f of fileStats) {
           const ext = path.extname(f.name).toLowerCase();
-          if (DELIVERABLE_EXTENSIONS.has(ext)) {
+          if (DELIVERABLE_EXTENSIONS.has(ext) && !INTERNAL_WORKSPACE_FILES.has(f.name)) {
             const rel = path.relative(repoRoot, f.full).replace(/\\/g, '/');
             readyFiles.push({
               botSlug: slug,
@@ -441,6 +529,9 @@ async function readBotsAndFiles(repoRoot: string, botsDir: string) {
         slug,
         name,
         role,
+        editableRole: editable.role,
+        personality: editable.personality,
+        isBase: BASE_BOT_SLUGS.has(slug),
         skills,
         memoria,
         avatarUrl,
@@ -649,6 +740,97 @@ function botsLiveApiPlugin(): Plugin {
         return;
       }
 
+      // PUT / DELETE /api/bots/:slug (Editar o eliminar bot)
+      if (
+        urlObj.pathname.startsWith('/api/bots/') &&
+        (req.method === 'PUT' || req.method === 'DELETE')
+      ) {
+        const sendJsonRes = (status: number, payload: unknown) => {
+          res.statusCode = status;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(payload));
+        };
+        const slug = decodeURIComponent(urlObj.pathname.replace('/api/bots/', '')).trim();
+        if (!/^[a-z0-9-_]+$/i.test(slug)) {
+          sendJsonRes(400, { error: 'Identificador de bot inválido.' });
+          return;
+        }
+        const botPath = path.resolve(botsDir, slug);
+        if (!isInsideDir(botsDir, botPath) || path.dirname(botPath) !== path.resolve(botsDir)) {
+          sendJsonRes(403, { error: 'Ruta fuera de bots/' });
+          return;
+        }
+        try {
+          const st = await fs.stat(botPath);
+          if (!st.isDirectory()) throw new Error('no-dir');
+        } catch {
+          sendJsonRes(404, { error: 'Bot no encontrado.' });
+          return;
+        }
+
+        if (req.method === 'DELETE') {
+          if (BASE_BOT_SLUGS.has(slug)) {
+            sendJsonRes(400, {
+              error: 'Los bots base del template no se pueden eliminar (sí podés editarlos).',
+            });
+            return;
+          }
+          await fs.rm(botPath, { recursive: true, force: true });
+          await removeBotFromTeams(repoRoot, slug);
+          sendJsonRes(200, { ok: true, deleted: slug });
+          return;
+        }
+
+        // PUT
+        const body = await readJsonBody(req);
+        const name = cleanSingleLine(body.name, 60);
+        const role = cleanSingleLine(body.role, 1500);
+        const personality = cleanSingleLine(body.personality, 300);
+        if (!name || !role) {
+          sendJsonRes(400, { error: 'El nombre y el rol del bot son obligatorios.' });
+          return;
+        }
+
+        const agentsPath = path.join(botPath, 'AGENTS.md');
+        let agentsMd = '';
+        try {
+          agentsMd = await fs.readFile(agentsPath, 'utf-8');
+        } catch {
+          agentsMd = '';
+        }
+        const nextMd = applyAgentsEdit(agentsMd, slug, { name, role, personality });
+        if (nextMd !== agentsMd) {
+          await fs.writeFile(agentsPath, nextMd, 'utf-8');
+        }
+
+        const statusPath = path.join(botPath, 'status.json');
+        let rawStatus: Record<string, unknown> = {};
+        try {
+          rawStatus = JSON.parse(await fs.readFile(statusPath, 'utf-8')) as Record<string, unknown>;
+        } catch {
+          rawStatus = { state: 'idle', currentTask: 'En espera de instrucciones', progress: 0 };
+        }
+        const rawColor = typeof body.color === 'string' ? body.color.trim() : '';
+        if (/^#[0-9A-Fa-f]{6}$/.test(rawColor)) rawStatus.color = rawColor.toUpperCase();
+        const visualFields: Array<[string, Set<string>]> = [
+          ['bodyType', VALID_TOY_BODIES],
+          ['faceStyle', VALID_TOY_FACES],
+          ['headAccessory', VALID_TOY_ACCESSORIES],
+          ['floatingProp', VALID_TOY_PROPS],
+        ];
+        for (const [field, valid] of visualFields) {
+          const v = body[field];
+          if (typeof v === 'string' && valid.has(v)) rawStatus[field] = v;
+        }
+        rawStatus.updatedAt = new Date().toISOString();
+        await fs.writeFile(statusPath, JSON.stringify(rawStatus, null, 2), 'utf-8');
+
+        const { bots } = await readBotsAndFiles(repoRoot, botsDir);
+        sendJsonRes(200, { ok: true, slug, bot: bots.find((b) => b.slug === slug) });
+        return;
+      }
+
       // GET /api/bots
       if (urlObj.pathname === '/api/bots' && req.method === 'GET') {
         const [{ bots, readyFiles }, events] = await Promise.all([
@@ -799,7 +981,13 @@ function botsLiveApiPlugin(): Plugin {
 
       next();
     } catch (error) {
-      res.statusCode = 500;
+      const status =
+        error instanceof HttpError
+          ? error.status
+          : error instanceof SyntaxError
+            ? 400
+            : 500;
+      res.statusCode = status;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(
         JSON.stringify({
