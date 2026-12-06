@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ArrowLeft, Sparkles } from 'lucide-react';
+import { Activity, ArrowLeft } from 'lucide-react';
 import { GrokDotsStage, type ProjectedBotAnchor } from '../three/GrokDotsStage';
 import { STATE_META, type BotInfo, type PipelineEvent } from '../types';
 import type { ThemeMode } from '../utils/colorContrast';
@@ -10,8 +10,6 @@ interface SwarmStageViewProps {
   selectedSlug: string | null;
   theme?: ThemeMode;
   sidebarOpen?: boolean;
-  demoMode: boolean;
-  onToggleDemo: () => void;
   onSelectBot: (slug: string) => void;
   onBackToChat: () => void;
 }
@@ -36,8 +34,6 @@ export function SwarmStageView({
   selectedSlug,
   theme = 'dark',
   sidebarOpen = true,
-  demoMode,
-  onToggleDemo,
   onSelectBot,
   onBackToChat,
 }: SwarmStageViewProps) {
@@ -186,17 +182,6 @@ export function SwarmStageView({
                 <strong className="accent-amber">· {approvalCount} esperando OK</strong>
               )}
             </div>
-
-            <button
-              type="button"
-              className={`demo-toggle demo-icon-toggle ${demoMode ? 'active' : ''}`}
-              onClick={onToggleDemo}
-              title={demoMode ? 'Desactivar simulación Swarm' : 'Simular Swarm en vivo'}
-              aria-label={demoMode ? 'Desactivar simulación Swarm' : 'Simular Swarm'}
-            >
-              <Sparkles size={14} />
-              {demoMode && <span>Demo</span>}
-            </button>
 
             <button
               type="button"

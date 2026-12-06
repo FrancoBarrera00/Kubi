@@ -20,7 +20,10 @@ import {
   Copy,
   Check,
   ArrowDownRight,
+  Eye,
   EyeOff,
+  Save,
+  Sparkles,
 } from 'lucide-react';
 import {
   STATE_META,
@@ -66,6 +69,7 @@ import {
   type PostItColor,
 } from './ChatStickersLayer';
 import { MarkdownText } from './MarkdownText';
+import { isPreviewableFile, type PreviewFileTarget } from './FilePreviewModal';
 import type { DrawerTab } from './WorkspaceDrawer';
 
 interface ChatPanelProps {
@@ -84,6 +88,7 @@ interface ChatPanelProps {
   onOpenMemory?: () => void;
   onOpenApiKey: () => void;
   onOpenFolder: (relativePath: string) => void;
+  onPreviewFile?: (file: PreviewFileTarget) => void;
 }
 
 export { hexToRgb, contrastTextForHex };
@@ -159,6 +164,37 @@ const CONCISE_ROLE_BY_SLUG: Record<string, string> = {
   'organizador-descargas': 'Orden Digital de Descargas',
   'sofia-encuestadora': 'Encuestas y Análisis sin Sesgo',
 };
+
+const EMPTY_GREETING_BY_SLUG: Record<string, string> = {
+  raul: 'Pasame los números del mes y armamos tu tablero.',
+  jose: 'Contame qué objetivo tenés y diseñamos tu estrategia.',
+  'asistente-personal': '¿Qué organizamos o resolvemos hoy?',
+  'creador-contenido': 'Tirame el tema y armamos el guion o la estructura.',
+  'investigador-grokar': '¿Qué tema querés que investiguemos a fondo?',
+  'organizador-descargas': 'Decime qué carpeta o archivos querés ordenar.',
+};
+
+function getEmptyGreeting(
+  mode: 'direct' | 'team',
+  bot: BotInfo | null,
+  roleShort: string,
+  teamId: string
+): string {
+  if (mode === 'team') {
+    return teamId === 'raul-jose'
+      ? 'Pasame los números del mes y coordinamos tablero e inversión.'
+      : 'Contanos qué querés resolver y lo coordinamos en equipo.';
+  }
+  if (bot?.slug && EMPTY_GREETING_BY_SLUG[bot.slug]) {
+    return EMPTY_GREETING_BY_SLUG[bot.slug];
+  }
+  const cleanRole = roleShort.trim();
+  if (cleanRole && cleanRole.toLowerCase() !== 'especialista') {
+    const naturalRole = cleanRole.charAt(0).toLowerCase() + cleanRole.slice(1);
+    return `¿Con qué arrancamos hoy sobre ${naturalRole}?`;
+  }
+  return '¿Con qué arrancamos hoy?';
+}
 
 const TRAILING_STOPWORDS = new Set([
   'a', 'al', 'con', 'de', 'del', 'e', 'el', 'en', 'la', 'las',
@@ -360,6 +396,74 @@ function ToolChipsCollapsible({ tools }: { tools: string[] }) {
   );
 }
 
+type LiveProgressKind = 'attachment' | 'memory' | 'excel' | 'save' | 'tool' | 'write';
+
+function normalizeSearchText(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function detectActiveMention(
+  text: string,
+  cursorPos: number
+): { start: number; end: number; query: string } | null {
+  const before = text.slice(0, cursorPos);
+  const match = before.match(/(^|\s)@([^\s@]*)$/);
+  if (!match) return null;
+  const start = cursorPos - match[2].length - 1;
+  return { start, end: cursorPos, query: match[2] };
+}
+
+function classifyLiveProgress(
+  rawTask: string | undefined,
+  hadUploads: boolean
+): { label: string; kind: LiveProgressKind } {
+  const task = (rawTask ?? '').trim();
+  const isIdleText =
+    !task ||
+    /^en espera de instrucciones$/i.test(task) ||
+    /^listo\b/i.test(task) ||
+    /^respuesta enviada$/i.test(task) ||
+    /^pensando\.{0,3}$/i.test(task);
+
+  if (isIdleText) {
+    return hadUploads
+      ? { label: 'Analizando adjunto...', kind: 'attachment' }
+      : { label: 'Consultando memoria...', kind: 'memory' };
+  }
+
+  const lower = task.toLowerCase();
+  if (/adjunto/.test(lower)) return { label: task, kind: 'attachment' };
+  if (/excel|\.xlsx|planilla|balance/.test(lower)) return { label: task, kind: 'excel' };
+  if (/guardando/.test(lower)) return { label: task, kind: 'save' };
+  if (/memoria/.test(lower)) return { label: task, kind: 'memory' };
+  if (/redactando/.test(lower)) return { label: task, kind: 'write' };
+  if (/archivo|herramienta|ejecutando|revisando/.test(lower)) {
+    return { label: task, kind: 'tool' };
+  }
+  return { label: task, kind: 'tool' };
+}
+
+function LiveProgressIcon({ kind }: { kind: LiveProgressKind }) {
+  switch (kind) {
+    case 'attachment':
+      return <Paperclip size={12} className="kubo-progress-icon-pulse" />;
+    case 'memory':
+      return <Brain size={12} className="kubo-progress-icon-pulse" />;
+    case 'excel':
+      return <FileSpreadsheet size={12} className="kubo-progress-icon-pulse" />;
+    case 'save':
+      return <Save size={12} className="kubo-progress-icon-pulse" />;
+    case 'write':
+      return <Sparkles size={12} className="kubo-progress-icon-pulse" />;
+    default:
+      return <Wrench size={12} className="kubo-progress-icon-pulse" />;
+  }
+}
+
 export function ChatPanel({
   mode,
   bot,
@@ -374,6 +478,7 @@ export function ChatPanel({
   onOpenMemory,
   onOpenApiKey,
   onOpenFolder,
+  onPreviewFile,
 }: ChatPanelProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
@@ -409,6 +514,13 @@ export function ChatPanel({
   const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [lastSentHadUploads, setLastSentHadUploads] = useState(false);
+  const [mentionState, setMentionState] = useState<{
+    start: number;
+    end: number;
+    query: string;
+  } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
 
   const addFiles = (incoming: FileList | File[]) => {
     const list = Array.from(incoming);
@@ -794,7 +906,58 @@ export function ChatPanel({
   useEffect(() => {
     setPendingUploads([]);
     setUploadError(null);
-  }, [historyQuery]);
+    setMentionState(null);
+    setMentionIndex(0);
+  }, [historyQuery, mode]);
+
+  const filteredMentionMembers = useMemo(() => {
+    if (mode !== 'team' || !mentionState) return [];
+    const q = normalizeSearchText(mentionState.query);
+    if (!q) return teamMembers;
+    return teamMembers.filter((m) => {
+      const roleShort = cleanRoleSummary(m.role, m.slug).short;
+      return (
+        normalizeSearchText(m.name).includes(q) ||
+        normalizeSearchText(m.slug).includes(q) ||
+        normalizeSearchText(roleShort).includes(q)
+      );
+    });
+  }, [mode, mentionState, teamMembers]);
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mentionState?.query, filteredMentionMembers.length]);
+
+  const syncMentionFromInput = useCallback(
+    (value: string, cursorPos: number | null) => {
+      if (mode !== 'team' || cursorPos === null) {
+        setMentionState(null);
+        return;
+      }
+      setMentionState(detectActiveMention(value, cursorPos));
+    },
+    [mode]
+  );
+
+  const insertMention = useCallback(
+    (member: BotInfo) => {
+      if (!mentionState) return;
+      const inserted = `@${member.name} `;
+      const nextValue =
+        input.slice(0, mentionState.start) + inserted + input.slice(mentionState.end);
+      const nextCaret = mentionState.start + inserted.length;
+      setInput(nextValue);
+      setMentionState(null);
+      setMentionIndex(0);
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(nextCaret, nextCaret);
+      });
+    },
+    [input, mentionState]
+  );
 
   useEffect(() => {
     setConfirmClearOpen(false);
@@ -896,6 +1059,8 @@ export function ChatPanel({
 
     setError(null);
     setUploadError(null);
+    setMentionState(null);
+    setLastSentHadUploads(filesToSend.length > 0);
     setSending(true);
     setReactionSignal({ kind: 'curious', nonce: Date.now() });
     if (!overrideText) {
@@ -1027,6 +1192,9 @@ export function ChatPanel({
           id: member.slug,
           bot: member,
           isBusy: memberBusy,
+          busyLabel: memberBusy
+            ? classifyLiveProgress(member.status.currentTask, lastSentHadUploads).label
+            : undefined,
           state: st,
           reactionSignal: effectiveSig,
         });
@@ -1043,6 +1211,9 @@ export function ChatPanel({
         id: headerBotForState.slug,
         bot: headerBotForState,
         isBusy: directBusy,
+        busyLabel: directBusy
+          ? classifyLiveProgress(headerBotForState.status.currentTask, lastSentHadUploads).label
+          : undefined,
         state: companionState,
         reactionSignal,
       },
@@ -1058,6 +1229,7 @@ export function ChatPanel({
     reactionSignal,
     companionState,
     headerBotForState,
+    lastSentHadUploads,
   ]);
 
   const dockedHeaderBots = useMemo<BotInfo[]>(() => {
@@ -1075,19 +1247,30 @@ export function ChatPanel({
   const anyCompanionFloating = floatingCompanionItems.length > 0;
   const allCompanionsFloating = dockedHeaderBots.length === 0;
 
-  const liveWorkingText = (() => {
-    if (!sending) return '';
+  const liveToolProgress = useMemo(() => {
     if (mode === 'team') {
       if (activeBusyMember) {
-        return `${activeBusyMember.name}: ${activeBusyMember.status.currentTask}`;
+        const info = classifyLiveProgress(activeBusyMember.status.currentTask, lastSentHadUploads);
+        return {
+          ...info,
+          speakerName: activeBusyMember.name,
+          fullLabel: `${activeBusyMember.name} · ${info.label}`,
+        };
       }
-      return `${effectiveTeamName} están coordinando en vivo...`;
+      const fallback = classifyLiveProgress(undefined, lastSentHadUploads);
+      return {
+        ...fallback,
+        speakerName: effectiveTeamName,
+        fullLabel: fallback.label,
+      };
     }
-    if (bot) {
-      return `${bot.name}: ${bot.status.currentTask}`;
-    }
-    return 'Procesando...';
-  })();
+    const info = classifyLiveProgress(bot?.status.currentTask, lastSentHadUploads);
+    return {
+      ...info,
+      speakerName: bot?.name ?? 'Kubo',
+      fullLabel: info.label,
+    };
+  }, [mode, activeBusyMember, lastSentHadUploads, effectiveTeamName, bot?.status.currentTask, bot?.name]);
 
   if (mode === 'direct' && !bot) {
     return (
@@ -1234,22 +1417,33 @@ export function ChatPanel({
               </div>
             )}
             <div className="kubo-role-pill-wrap">
-              <span
-                className="kubo-role-pill"
-                tabIndex={roleInfo.hasMore ? 0 : undefined}
-              >
-                {isBusyNow && (
+              {isBusyNow ? (
+                <span
+                  className="kubo-live-progress-pill"
+                  role="status"
+                  aria-live="polite"
+                >
                   <span
                     className="state-dot pulse-live"
                     style={{ background: statusDotColor }}
                   />
-                )}
-                <span>{roleInfo.short}</span>
-              </span>
-              {roleInfo.hasMore && (
-                <span className="kubo-role-tooltip" role="tooltip">
-                  {roleInfo.full}
+                  <LiveProgressIcon kind={liveToolProgress.kind} />
+                  <span>{liveToolProgress.fullLabel}</span>
                 </span>
+              ) : (
+                <>
+                  <span
+                    className="kubo-role-pill"
+                    tabIndex={roleInfo.hasMore ? 0 : undefined}
+                  >
+                    <span>{roleInfo.short}</span>
+                  </span>
+                  {roleInfo.hasMore && (
+                    <span className="kubo-role-tooltip" role="tooltip">
+                      {roleInfo.full}
+                    </span>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -1389,9 +1583,7 @@ export function ChatPanel({
           {messages.length === 0 ? (
             <div className="kubo-empty-canvas">
               <p className="kubo-empty-whisper">
-                {mode === 'team'
-                  ? `Escribile al equipo ${effectiveTeamName} para empezar`
-                  : `Escribile a ${bot?.name ?? 'tu bot'} para empezar`}
+                {getEmptyGreeting(mode, bot, roleInfo.short, effectiveTeamId)}
               </p>
             </div>
           ) : (
@@ -1420,9 +1612,24 @@ export function ChatPanel({
                 );
               }
 
+              const isTeamAssistant = mode === 'team';
+              const speakerAccent = isTeamAssistant
+                ? getReadableAccentColor(
+                    speakerBot?.status.color ?? themeAccent,
+                    theme
+                  ).activeBar
+                : undefined;
+
               return (
                 <article key={msg.id} className="fb-msg-row assistant">
-                  <div className="fb-assistant-card">
+                  <div
+                    className={`fb-assistant-card ${isTeamAssistant ? 'is-team-member' : ''}`}
+                    style={
+                      speakerAccent
+                        ? ({ '--speaker-accent': speakerAccent } as CSSProperties)
+                        : undefined
+                    }
+                  >
                     <header className="fb-assistant-meta">
                       <BotAvatar
                         bot={speakerBot}
@@ -1506,6 +1713,24 @@ export function ChatPanel({
                                 </div>
 
                                 <div className="fb-attachment-actions">
+                                  {onPreviewFile && isPreviewableFile(att.fileName) && (
+                                    <button
+                                      type="button"
+                                      className="fb-preview-btn"
+                                      onClick={() =>
+                                        onPreviewFile({
+                                          fileName: att.fileName,
+                                          relativePath: att.relativePath,
+                                          downloadUrl: att.downloadUrl,
+                                          summary: att.summary,
+                                        })
+                                      }
+                                      title="Vista previa rápida"
+                                      aria-label={`Vista previa de ${att.fileName}`}
+                                    >
+                                      <Eye size={14} />
+                                    </button>
+                                  )}
                                   <a
                                     href={att.downloadUrl}
                                     download={att.fileName}
@@ -1546,9 +1771,10 @@ export function ChatPanel({
                 }
                 size={26}
               />
-              <div className="fb-typing-pill">
+              <div className="fb-typing-pill kubo-typing-live" role="status" aria-live="polite">
                 <Loader2 size={13} className="spin" />
-                <span>{liveWorkingText}</span>
+                <LiveProgressIcon kind={liveToolProgress.kind} />
+                <span>{liveToolProgress.fullLabel}</span>
               </div>
             </div>
           )}
@@ -1576,65 +1802,148 @@ export function ChatPanel({
             </div>
           </div>
         )}
-        <form
-          className="fb-composer-box"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleSend();
-          }}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept={UPLOAD_ACCEPT}
-            multiple
-            hidden
-            onChange={(e) => {
-              if (e.target.files) addFiles(e.target.files);
-              e.target.value = '';
+        <div className="fb-composer-anchor">
+          {mode === 'team' && mentionState && filteredMentionMembers.length > 0 && (
+            <div
+              className="kubo-mention-popover"
+              role="listbox"
+              aria-label="Mencionar integrante del equipo"
+            >
+              <div className="kubo-mention-header">
+                <span>Mencionar integrante</span>
+                <span className="kubo-mention-kbd">↑↓ · Enter</span>
+              </div>
+              {filteredMentionMembers.map((member, idx) => {
+                const isHighlighted = idx === mentionIndex;
+                const roleShort = cleanRoleSummary(member.role, member.slug).short;
+                return (
+                  <button
+                    key={member.slug}
+                    type="button"
+                    role="option"
+                    aria-selected={isHighlighted}
+                    className={`kubo-mention-item ${isHighlighted ? 'is-active' : ''}`}
+                    onMouseEnter={() => setMentionIndex(idx)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      insertMention(member);
+                    }}
+                  >
+                    <BotAvatar bot={member} size={24} />
+                    <span className="kubo-mention-meta">
+                      <strong>{member.name}</strong>
+                      <span>{roleShort}</span>
+                    </span>
+                    <span className="kubo-mention-handle">@{member.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <form
+            className="fb-composer-box"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSend();
             }}
-          />
-          <button
-            type="button"
-            className="fb-attach-btn"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={sending || pendingUploads.length >= MAX_UPLOADS}
-            aria-label="Adjuntar archivos"
-            title="Adjuntar archivos (PDF, imágenes, CSV, TXT, MD, JSON · máx. 3)"
           >
-            <Paperclip size={16} />
-          </button>
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void handleSend();
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={UPLOAD_ACCEPT}
+              multiple
+              hidden
+              onChange={(e) => {
+                if (e.target.files) addFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              className="fb-attach-btn"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={sending || pendingUploads.length >= MAX_UPLOADS}
+              aria-label="Adjuntar archivos"
+              title="Adjuntar archivos (PDF, imágenes, CSV, TXT, MD, JSON · máx. 3)"
+            >
+              <Paperclip size={16} />
+            </button>
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={input}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                setInput(nextVal);
+                syncMentionFromInput(nextVal, e.target.selectionStart);
+              }}
+              onClick={(e) => {
+                syncMentionFromInput(e.currentTarget.value, e.currentTarget.selectionStart);
+              }}
+              onKeyUp={(e) => {
+                if (['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(e.key)) return;
+                syncMentionFromInput(e.currentTarget.value, e.currentTarget.selectionStart);
+              }}
+              onKeyDown={(e) => {
+                const mentionOpen =
+                  mode === 'team' &&
+                  Boolean(mentionState) &&
+                  filteredMentionMembers.length > 0;
+                if (mentionOpen) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setMentionIndex((i) => (i + 1) % filteredMentionMembers.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setMentionIndex(
+                      (i) => (i - 1 + filteredMentionMembers.length) % filteredMentionMembers.length
+                    );
+                    return;
+                  }
+                  if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault();
+                    const picked = filteredMentionMembers[mentionIndex] ?? filteredMentionMembers[0];
+                    if (picked) insertMention(picked);
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setMentionState(null);
+                    return;
+                  }
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleSend();
+                }
+              }}
+              placeholder={
+                mode === 'team'
+                  ? `Escribile a ${effectiveTeamName}... (usá @ para mencionar)`
+                  : `Escribile a ${bot?.name ?? 'tu bot'}...`
               }
-            }}
-            placeholder={
-              mode === 'team'
-                ? `Escribile a ${effectiveTeamName}...`
-                : `Escribile a ${bot?.name ?? 'tu bot'}...`
-            }
-            disabled={sending}
-          />
-          <button
-            type="submit"
-            className="fb-send-btn"
-            disabled={sending || (!input.trim() && pendingUploads.length === 0)}
-            aria-label="Enviar mensaje"
-            title="Enviar (Enter)"
-          >
-            <ArrowUp size={17} strokeWidth={2.4} />
-          </button>
-        </form>
+              disabled={sending}
+            />
+            <button
+              type="submit"
+              className="fb-send-btn"
+              disabled={sending || (!input.trim() && pendingUploads.length === 0)}
+              aria-label="Enviar mensaje"
+              title="Enviar (Enter)"
+            >
+              <ArrowUp size={17} strokeWidth={2.4} />
+            </button>
+          </form>
+        </div>
         {messages.length === 0 && (
           <div className="fb-composer-hint">
-            <span>Enter para enviar · Shift+Enter para nueva línea · Arrastrá archivos para adjuntar</span>
+            <span>
+              Enter para enviar · Shift+Enter nueva línea · Ctrl+K comandos
+              {mode === 'team' ? ' · @ mencionar' : ''}
+            </span>
           </div>
         )}
       </div>

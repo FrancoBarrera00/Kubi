@@ -4,7 +4,9 @@ import { ApiKeyModal } from './components/ApiKeyModal';
 import { CreateBotModal } from './components/CreateBotModal';
 import { CreateTeamModal } from './components/CreateTeamModal';
 import { ChatPanel } from './components/ChatPanel';
+import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { FilePreviewModal, type PreviewFileTarget } from './components/FilePreviewModal';
 import { getReadableAccentColor, type ThemeMode } from './utils/colorContrast';
 import {
   LeftNavRail,
@@ -25,19 +27,13 @@ import {
 } from './utils/geminiStorage';
 import type {
   BotInfo,
-  BotState,
   BotsApiResponse,
   PipelineEvent,
   ReadyFile,
   TeamConfig,
 } from './types';
 
-const DEMO_SEQUENCE: Array<{ state: BotState; task: string; progress: number }> = [
-  { state: 'working', task: 'Clasificando 23 archivos en Descargas...', progress: 68 },
-  { state: 'thinking', task: 'Contrastando fuentes macro rumbo a 2027...', progress: 45 },
-  { state: 'waiting_approval', task: 'Esperando confirmación para enviar borrador', progress: 50 },
-  { state: 'done', task: 'Panel_Gastos_2026-12.xlsx generado y enviado a José', progress: 100 },
-];
+const PINNED_BOTS_STORAGE_KEY = 'kubo_pinned_bots';
 
 const PRIORITY_SLUGS = [
   'raul',
@@ -60,8 +56,27 @@ const FALLBACK_DEFAULT_TEAM: TeamConfig = {
   createdAt: '2026-01-01T00:00:00.000Z',
 };
 
-function sortBotsForRail(bots: BotInfo[]): BotInfo[] {
+function loadPinnedSlugs(): string[] {
+  try {
+    const raw = window.localStorage.getItem(PINNED_BOTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function sortBotsForRail(bots: BotInfo[], pinnedSlugs: string[]): BotInfo[] {
   return [...bots].sort((a, b) => {
+    const pinA = pinnedSlugs.indexOf(a.slug);
+    const pinB = pinnedSlugs.indexOf(b.slug);
+    if (pinA !== -1 && pinB !== -1) return pinA - pinB;
+    if (pinA !== -1) return -1;
+    if (pinB !== -1) return 1;
+
     const idxA = PRIORITY_SLUGS.indexOf(a.slug);
     const idxB = PRIORITY_SLUGS.indexOf(b.slug);
     if (idxA !== -1 && idxB !== -1) return idxA - idxB;
@@ -107,15 +122,35 @@ export function App() {
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
   const [showCreateBotModal, setShowCreateBotModal] = useState(false);
   const [showCreateTeamModal, setShowCreateTeamModal] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [previewFile, setPreviewFile] = useState<PreviewFileTarget | null>(null);
   const [editingBot, setEditingBot] = useState<BotInfo | null>(null);
   const [editingTeam, setEditingTeam] = useState<TeamConfig | null>(null);
   const [pendingDelete, setPendingDelete] = useState<
     { kind: 'bot' | 'team'; id: string; name: string } | null
   >(null);
 
-  const [demoMode, setDemoMode] = useState(false);
-  const [demoTick, setDemoTick] = useState(0);
+  const [pinnedSlugs, setPinnedSlugs] = useState<string[]>(() => loadPinnedSlugs());
   const [connected, setConnected] = useState(true);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PINNED_BOTS_STORAGE_KEY, JSON.stringify(pinnedSlugs));
+    } catch {
+      // Ignorar errores de almacenamiento
+    }
+  }, [pinnedSlugs]);
 
   useEffect(() => {
     fetch('/api/config/status', {
@@ -167,102 +202,12 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!demoMode) return;
-    const timer = window.setInterval(() => {
-      setDemoTick((t) => t + 1);
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [demoMode]);
-
-  const orderedBots = useMemo(() => sortBotsForRail(liveBots), [liveBots]);
-
-  const displayedBots = useMemo<BotInfo[]>(() => {
-    if (!demoMode) return orderedBots;
-    return orderedBots.map((bot, idx) => {
-      if (bot.slug === 'raul') {
-        return {
-          ...bot,
-          status: {
-            ...bot.status,
-            state: 'done',
-            currentTask: 'Panel_Gastos_2026-12.xlsx listo · Sobrante: $980.000',
-            progress: 100,
-            updatedAt: new Date().toISOString(),
-          },
-        };
-      }
-      if (bot.slug === 'jose') {
-        return {
-          ...bot,
-          status: {
-            ...bot.status,
-            state: 'working',
-            currentTask: 'Analizando cobertura 2027 (MEP, ONs, Lecaps y CEDEARs)...',
-            progress: 72,
-            updatedAt: new Date().toISOString(),
-          },
-        };
-      }
-      const sample = DEMO_SEQUENCE[(idx + demoTick) % DEMO_SEQUENCE.length];
-      return {
-        ...bot,
-        status: {
-          ...bot.status,
-          state: sample.state,
-          currentTask: sample.task,
-          progress: sample.progress,
-          updatedAt: new Date().toISOString(),
-        },
-      };
-    });
-  }, [orderedBots, demoMode, demoTick]);
-
-  const displayedEvents = useMemo<PipelineEvent[]>(() => {
-    if (!demoMode) return liveEvents;
-    const hasRaul = orderedBots.some((b) => b.slug === 'raul');
-    const hasJose = orderedBots.some((b) => b.slug === 'jose');
-    const now = new Date().toISOString();
-    if (hasRaul && hasJose) {
-      return [
-        {
-          id: 'demo-msg-1',
-          type: 'message',
-          from: 'usuario',
-          to: 'raul',
-          text: 'Armá panel Excel con sueldo $2.500.000 y gastos del mes, y pasáselo a José.',
-          timestamp: now,
-        },
-        {
-          id: 'demo-transfer-1',
-          type: 'file_transfer',
-          from: 'raul',
-          to: 'jose',
-          text: 'Te paso el Excel listo; sobrante disponible: $980.000 para analizar inversiones rumbo a 2027.',
-          fileName: 'Panel_Gastos_2026-12.xlsx',
-          filePath: 'bots/raul/workspace/Panel_Gastos_2026-12.xlsx',
-          summary: 'Sobrante: $980.000',
-          timestamp: now,
-        },
-      ];
-    }
-    return liveEvents;
-  }, [demoMode, orderedBots, liveEvents]);
-
-  const displayedFiles = useMemo<ReadyFile[]>(() => {
-    if (liveReadyFiles.length > 0 || !demoMode) return liveReadyFiles;
-    return [
-      {
-        botSlug: 'raul',
-        botName: 'Raúl',
-        fileName: 'Panel_Gastos_2026-12.xlsx',
-        relativePath: 'bots/raul/workspace/Panel_Gastos_2026-12.xlsx',
-        extension: 'XLSX',
-        summary: 'Sueldo: $2.500.000 · Gastos: $1.520.000 · Sobrante: $980.000',
-        updatedAt: new Date().toISOString(),
-      },
-    ];
-  }, [liveReadyFiles, demoMode]);
+  const displayedBots = useMemo(
+    () => sortBotsForRail(liveBots, pinnedSlugs),
+    [liveBots, pinnedSlugs]
+  );
+  const displayedEvents = liveEvents;
+  const displayedFiles = liveReadyFiles;
 
   const selectedBot = useMemo(
     () => displayedBots.find((b) => b.slug === selectedSlug) ?? displayedBots[0] ?? null,
@@ -332,6 +277,12 @@ export function App() {
     }
   };
 
+  const handleTogglePinBot = (slug: string) => {
+    setPinnedSlugs((prev) =>
+      prev.includes(slug) ? prev.filter((item) => item !== slug) : [...prev, slug]
+    );
+  };
+
   const handleConfirmDelete = async () => {
     if (!pendingDelete) return;
     const { kind, id } = pendingDelete;
@@ -347,8 +298,9 @@ export function App() {
     if (!res.ok) throw new Error(data.error || 'No se pudo eliminar.');
 
     if (kind === 'bot') {
-      const remaining = orderedBots.filter((b) => b.slug !== id);
+      const remaining = displayedBots.filter((b) => b.slug !== id);
       setLiveBots((prev) => prev.filter((b) => b.slug !== id));
+      setPinnedSlugs((prev) => prev.filter((slug) => slug !== id));
       if (selectedSlug === id || selectedBot?.slug === id) {
         setSelectedSlug(remaining[0]?.slug ?? null);
         setChatMode('direct');
@@ -398,6 +350,7 @@ export function App() {
       <LeftNavRail
         bots={displayedBots}
         teams={teams}
+        pinnedSlugs={pinnedSlugs}
         selectedSlug={selectedBot?.slug ?? selectedSlug}
         selectedTeamId={activeTeam.id}
         chatMode={chatMode}
@@ -415,6 +368,7 @@ export function App() {
         onOpenCreateBot={() => setShowCreateBotModal(true)}
         onOpenCreateTeam={() => setShowCreateTeamModal(true)}
         onOpenApiKey={() => setShowApiKeyModal(true)}
+        onTogglePinBot={handleTogglePinBot}
         onEditBot={(slug) => {
           const target = liveBots.find((b) => b.slug === slug);
           if (target) setEditingBot(target);
@@ -444,8 +398,6 @@ export function App() {
           selectedSlug={selectedBot?.slug ?? selectedSlug}
           theme={theme}
           sidebarOpen={sidebarOpen}
-          demoMode={demoMode}
-          onToggleDemo={() => setDemoMode((v) => !v)}
           onSelectBot={handleSelectBot}
           onBackToChat={() => setViewMode('chat')}
         />
@@ -471,6 +423,7 @@ export function App() {
             }
             onOpenApiKey={() => setShowApiKeyModal(true)}
             onOpenFolder={(rel) => void handleOpenFolder(rel)}
+            onPreviewFile={(file) => setPreviewFile(file)}
           />
 
           <WorkspaceDrawer
@@ -483,6 +436,7 @@ export function App() {
             onSwitchTab={(tab) => setDrawerTab(tab)}
             onClose={() => setDrawerTab(null)}
             onOpenFolder={(rel) => void handleOpenFolder(rel)}
+            onPreviewFile={(file) => setPreviewFile(file)}
             onMemorySaved={handleMemorySaved}
           />
         </main>
@@ -564,6 +518,31 @@ export function App() {
           onCancel={() => setPendingDelete(null)}
         />
       )}
+
+      {previewFile && (
+        <FilePreviewModal
+          file={previewFile}
+          onOpenFolder={(rel) => void handleOpenFolder(rel)}
+          onClose={() => setPreviewFile(null)}
+        />
+      )}
+
+      <CommandPalette
+        open={showCommandPalette}
+        bots={displayedBots}
+        teams={teams}
+        theme={theme}
+        viewMode={viewMode}
+        apiKeyConfigured={apiKeyConfigured}
+        onSelectBot={handleSelectBot}
+        onSelectTeam={handleSelectTeam}
+        onToggleSwarm={() => setViewMode((m) => (m === 'swarm' ? 'chat' : 'swarm'))}
+        onOpenCreateBot={() => setShowCreateBotModal(true)}
+        onOpenCreateTeam={() => setShowCreateTeamModal(true)}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onOpenApiKey={() => setShowApiKeyModal(true)}
+        onClose={() => setShowCommandPalette(false)}
+      />
     </div>
   );
 }

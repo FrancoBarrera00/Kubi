@@ -187,6 +187,7 @@ export interface FloatingCompanionItem {
   id: string;
   bot: BotInfo;
   isBusy: boolean;
+  busyLabel?: string;
   state: CompanionState;
   reactionSignal: KuboReactionSignal | null;
 }
@@ -439,6 +440,14 @@ export function FloatingKuboCompanion({
                 <span className="kubo-companion-base-pill" aria-hidden="true" />
               </div>
             </div>
+
+            {/* Píldora animada de progreso vivo cuando este Kubo está ejecutando una acción */}
+            {item.isBusy && item.busyLabel && (
+              <div className="kubo-companion-progress-pill" role="status" aria-live="polite">
+                <span className="kubo-progress-dot" aria-hidden="true" />
+                <span>{item.busyLabel}</span>
+              </div>
+            )}
 
             {/* Mini-barra flotante minimalista: 3 íconos circulares translúcidos solo al hover */}
             <div

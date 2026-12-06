@@ -16,6 +16,7 @@ import {
 import type { BotInfo, ReadyFile, TeamConfig } from '../types';
 import type { ChatMode } from './LeftNavRail';
 import { BotAvatar, TeamBotAvatar } from './BotAvatar';
+import { isPreviewableFile, type PreviewFileTarget } from './FilePreviewModal';
 
 export type DrawerTab = 'files' | 'memory';
 
@@ -203,6 +204,7 @@ interface WorkspaceDrawerProps {
   onSwitchTab: (tab: DrawerTab) => void;
   onClose: () => void;
   onOpenFolder: (relativePath: string) => void;
+  onPreviewFile?: (file: PreviewFileTarget) => void;
   onMemorySaved: (slug: string, newContent: string) => void;
 }
 
@@ -216,6 +218,7 @@ export function WorkspaceDrawer({
   onSwitchTab,
   onClose,
   onOpenFolder,
+  onPreviewFile,
   onMemorySaved,
 }: WorkspaceDrawerProps) {
   const teamMembers = useMemo<BotInfo[]>(() => {
@@ -296,6 +299,15 @@ export function WorkspaceDrawer({
   if (!openTab) return null;
 
   const handleTogglePreview = async (file: MergedBotFile) => {
+    if (onPreviewFile && isPreviewableFile(file.fileName)) {
+      onPreviewFile({
+        fileName: file.fileName,
+        relativePath: file.relativePath,
+        downloadUrl: file.downloadUrl,
+        summary: file.summary,
+      });
+      return;
+    }
     if (expandedFilePath === file.relativePath) {
       setExpandedFilePath(null);
       return;

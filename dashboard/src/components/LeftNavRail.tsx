@@ -4,6 +4,8 @@ import {
   MoreHorizontal,
   Pencil,
   Trash2,
+  Pin,
+  PinOff,
   LayoutGrid,
   KeyRound,
   Sparkles,
@@ -22,6 +24,7 @@ export type ChatMode = 'direct' | 'team';
 interface LeftNavRailProps {
   bots: BotInfo[];
   teams: TeamConfig[];
+  pinnedSlugs?: string[];
   selectedSlug: string | null;
   selectedTeamId: string | null;
   chatMode: ChatMode;
@@ -39,6 +42,7 @@ interface LeftNavRailProps {
   onOpenCreateBot: () => void;
   onOpenCreateTeam: () => void;
   onOpenApiKey: () => void;
+  onTogglePinBot?: (slug: string) => void;
   onEditBot?: (slug: string) => void;
   onDeleteBot?: (slug: string) => void;
   onEditTeam?: (teamId: string) => void;
@@ -56,6 +60,7 @@ interface RowMenuState {
 export function LeftNavRail({
   bots,
   teams,
+  pinnedSlugs = [],
   selectedSlug,
   selectedTeamId,
   chatMode,
@@ -73,6 +78,7 @@ export function LeftNavRail({
   onOpenCreateBot,
   onOpenCreateTeam,
   onOpenApiKey,
+  onTogglePinBot,
   onEditBot,
   onDeleteBot,
   onEditTeam,
@@ -104,6 +110,7 @@ export function LeftNavRail({
   ) => {
     e.stopPropagation();
     const rect = e.currentTarget.getBoundingClientRect();
+    const menuHeight = kind === 'bot' ? 136 : 96;
     setMenu((prev) =>
       prev && prev.kind === kind && prev.id === id
         ? null
@@ -111,7 +118,7 @@ export function LeftNavRail({
             kind,
             id,
             canDelete,
-            top: Math.min(rect.bottom + 4, window.innerHeight - 96),
+            top: Math.min(rect.bottom + 4, window.innerHeight - menuHeight),
             left: Math.max(8, rect.right - 160),
           }
     );
@@ -185,6 +192,7 @@ export function LeftNavRail({
             bot.status.state === 'thinking' ||
             bot.status.state === 'waiting_approval';
 
+          const isPinned = pinnedSlugs.includes(bot.slug);
           const readable = getReadableAccentColor(bot.status.color, theme);
 
           return (
@@ -215,15 +223,27 @@ export function LeftNavRail({
               <BotAvatar bot={bot} size={36} showStatusDot />
 
               <span className="fb-bot-row-meta">
-                <strong className="fb-bot-row-name">{bot.name}</strong>
-                <span className={`fb-bot-row-sub ${isBusy ? 'busy' : ''}`}>
-                  {isBusy && bot.status.currentTask
-                    ? bot.status.currentTask
-                    : stateMeta.label}
+                <span className="fb-bot-row-name-line">
+                  <strong className="fb-bot-row-name">{bot.name}</strong>
+                  {isPinned && (
+                    <Pin
+                      size={10}
+                      className="fb-bot-pin-icon"
+                      aria-label="Fijado arriba"
+                    />
+                  )}
                 </span>
+                {isBusy && (
+                  <span
+                    className="fb-bot-row-sub busy"
+                    style={{ color: readable.activeBar }}
+                  >
+                    {bot.status.currentTask || stateMeta.label}
+                  </span>
+                )}
               </span>
             </button>
-            {(onEditBot || onDeleteBot) && (
+            {(onTogglePinBot || onEditBot || onDeleteBot) && (
               <button
                 type="button"
                 className="fb-row-more-btn"
@@ -367,6 +387,29 @@ export function LeftNavRail({
           style={{ top: menu.top, left: menu.left }}
           onMouseDown={(e) => e.stopPropagation()}
         >
+          {menu.kind === 'bot' && onTogglePinBot && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const m = menu;
+                setMenu(null);
+                onTogglePinBot(m.id);
+              }}
+            >
+              {pinnedSlugs.includes(menu.id) ? (
+                <>
+                  <PinOff size={13} />
+                  <span>Desfijar</span>
+                </>
+              ) : (
+                <>
+                  <Pin size={13} />
+                  <span>Fijar arriba</span>
+                </>
+              )}
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"

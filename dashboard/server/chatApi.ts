@@ -672,7 +672,7 @@ async function executeLocalTool(
       };
     }
 
-    await updateBotStatus(botsDir, botSlug, 'working', `Armando Panel_Gastos_${mes}.xlsx...`, 55);
+    await updateBotStatus(botsDir, botSlug, 'working', `Ejecutando script de Excel (${mes})...`, 55);
 
     const tmpFile = path.join(os.tmpdir(), `gastos_${Date.now()}.json`);
     await fs.writeFile(tmpFile, JSON.stringify(gastos, null, 2), 'utf-8');
@@ -734,7 +734,7 @@ async function executeLocalTool(
   }
 
   if (toolName === 'leer_balance_raul') {
-    await updateBotStatus(botsDir, botSlug, 'working', 'Leyendo ultimo_balance.json de Raúl...', 45);
+    await updateBotStatus(botsDir, botSlug, 'working', 'Leyendo balance de Raúl...', 45);
     const balPath = path.join(botsDir, 'raul', 'workspace', 'ultimo_balance.json');
     try {
       const data = JSON.parse(await fs.readFile(balPath, 'utf-8')) as Record<string, unknown>;
@@ -748,6 +748,7 @@ async function executeLocalTool(
   }
 
   if (toolName === 'guardar_memoria') {
+    await updateBotStatus(botsDir, botSlug, 'working', 'Actualizando memoria...', 60);
     const nota = typeof args.nota === 'string' ? args.nota.trim() : '';
     const seccion =
       typeof args.seccion === 'string' && args.seccion.trim()
@@ -780,6 +781,7 @@ async function executeLocalTool(
   }
 
   if (toolName === 'listar_archivos_workspace') {
+    await updateBotStatus(botsDir, botSlug, 'working', 'Revisando archivos del workspace...', 45);
     const wsDir = path.join(botsDir, botSlug, 'workspace');
     try {
       const entries = await fs.readdir(wsDir, { withFileTypes: true });
@@ -908,7 +910,11 @@ async function runBotTurn(params: {
   const attachments: ChatAttachment[] = [];
   const toolsUsed: string[] = [];
 
-  await updateBotStatus(botsDir, botSlug, 'thinking', `${botName} está analizando tu pedido...`, 20);
+  const initialTask =
+    extraParts && extraParts.length > 0
+      ? 'Analizando adjunto...'
+      : 'Consultando memoria...';
+  await updateBotStatus(botsDir, botSlug, 'thinking', initialTask, 20);
 
   const contents: Content[] = history.slice(-14).map((m) => ({
     role: m.role === 'user' ? 'user' : 'model',
@@ -921,6 +927,9 @@ async function runBotTurn(params: {
 
   try {
     for (let step = 0; step < 5; step += 1) {
+      if (step > 0) {
+        await updateBotStatus(botsDir, botSlug, 'working', 'Redactando respuesta...', 88);
+      }
       const { response, usedModel } = await generateWithFallback(ai, activeModel, contents, {
         systemInstruction,
         tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
@@ -1654,15 +1663,32 @@ export async function handleChatApiRequest(
           name: await readBotDisplayName(botsDir, slug),
         }))
       );
+      const normalizeMention = (s: string) =>
+        s
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+      const normMessage = normalizeMention(message);
+      const mentionedMembers = memberMeta.filter((m) => {
+        const normName = normalizeMention(m.name);
+        const normSlug = normalizeMention(m.slug);
+        const firstWord = normName.split(/\s+/)[0] || normName;
+        const patterns = Array.from(new Set([normName, normSlug, firstWord])).filter(Boolean);
+        return patterns.some((p) => {
+          const escaped = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return new RegExp(`(?:^|\\s)@${escaped}(?=$|[\\s,.;:!?])`, 'i').test(normMessage);
+        });
+      });
+      const activeMembers = mentionedMembers.length > 0 ? mentionedMembers : memberMeta;
       const rosterText = memberMeta.map((m) => `${m.name} (@${m.slug})`).join(', ');
       const routingNote = team?.routingRule
         ? `\nRegla de reparto del equipo: ${team.routingRule}`
         : '';
 
-      for (let i = 0; i < memberMeta.length; i += 1) {
-        const member = memberMeta[i];
-        const prevActor = i === 0 ? 'usuario' : memberMeta[i - 1].slug;
-        const nextMember = memberMeta[i + 1];
+      for (let i = 0; i < activeMembers.length; i += 1) {
+        const member = activeMembers[i];
+        const prevActor = i === 0 ? 'usuario' : activeMembers[i - 1].slug;
+        const nextMember = activeMembers[i + 1];
 
         await appendPipelineEvent(botsDir, {
           type: 'message',
