@@ -43,9 +43,13 @@ import { HeaderBotStage3D, type KuboReactionSignal } from './HeaderBotStage3D';
 import {
   DEFAULT_COMPANION_STATE,
   FloatingKuboCompanion,
+  defaultTeamMemberCompanionState,
   loadCompanionState,
+  loadTeamCompanionsState,
   saveCompanionState,
+  saveTeamCompanionsState,
   type CompanionState,
+  type FloatingCompanionItem,
 } from './FloatingKuboCompanion';
 import {
   ChatStickersLayer,
@@ -387,6 +391,8 @@ export function ChatPanel({
     }
   });
   const [companionState, setCompanionState] = useState<CompanionState>(DEFAULT_COMPANION_STATE);
+  const [teamCompanions, setTeamCompanions] = useState<Record<string, CompanionState>>({});
+  const [perBotReactions, setPerBotReactions] = useState<Record<string, KuboReactionSignal>>({});
   const [hasSideMargins, setHasSideMargins] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1180 : true
   );
@@ -394,6 +400,7 @@ export function ChatPanel({
   const [reactionSignal, setReactionSignal] = useState<KuboReactionSignal | null>(null);
   const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const chatRootRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const clearWrapRef = useRef<HTMLDivElement | null>(null);
   const stickerWrapRef = useRef<HTMLDivElement | null>(null);
@@ -471,14 +478,24 @@ export function ChatPanel({
     return () => mq.removeEventListener('change', sync);
   }, []);
 
+  const teamMemberSlugsKey = useMemo(
+    () => teamMembers.map((m) => m.slug).join(','),
+    [teamMembers]
+  );
+
   useEffect(() => {
     setStickerPickerOpen(false);
     setStickers(loadStickersForChat(stickerChatKey));
     setNotes(loadNotesForChat(stickerChatKey));
-    setCompanionState(loadCompanionState(stickerChatKey));
-  }, [stickerChatKey]);
+    setPerBotReactions({});
+    if (mode === 'team') {
+      const slugs = teamMemberSlugsKey ? teamMemberSlugsKey.split(',') : [];
+      setTeamCompanions(loadTeamCompanionsState(effectiveTeamId, slugs));
+    } else {
+      setCompanionState(loadCompanionState(stickerChatKey));
+    }
+  }, [stickerChatKey, mode, effectiveTeamId, teamMemberSlugsKey]);
 
-  const effectiveFloating = companionState.floating && hasSideMargins;
   const totalDecorCount = stickers.length + notes.length;
 
   const handleToggleDecorHidden = useCallback(() => {
@@ -494,62 +511,158 @@ export function ChatPanel({
   }, []);
 
   const handleUndockCompanion = useCallback(() => {
+    if (mode === 'team') {
+      setTeamCompanions((prev) => {
+        const next: Record<string, CompanionState> = { ...prev };
+        teamMembers.forEach((member, idx) => {
+          const base = next[member.slug] ?? defaultTeamMemberCompanionState(idx);
+          next[member.slug] = { ...base, floating: true };
+        });
+        saveTeamCompanionsState(effectiveTeamId, next);
+        return next;
+      });
+      return;
+    }
     setCompanionState((prev) => {
       const next: CompanionState = { ...prev, floating: true };
       saveCompanionState(stickerChatKey, next);
       return next;
     });
-  }, [stickerChatKey]);
+  }, [mode, teamMembers, effectiveTeamId, stickerChatKey]);
 
-  const handleDockCompanion = useCallback(() => {
-    setCompanionState((prev) => {
-      const next: CompanionState = { ...prev, floating: false, dancing: false };
-      saveCompanionState(stickerChatKey, next);
-      return next;
-    });
-  }, [stickerChatKey]);
+  const handleDockCompanion = useCallback(
+    (id: string) => {
+      if (mode === 'team') {
+        setTeamCompanions((prev) => {
+          const idx = Math.max(
+            0,
+            teamMembers.findIndex((m) => m.slug === id)
+          );
+          const base = prev[id] ?? defaultTeamMemberCompanionState(idx);
+          const next: Record<string, CompanionState> = {
+            ...prev,
+            [id]: { ...base, floating: false, dancing: false },
+          };
+          saveTeamCompanionsState(effectiveTeamId, next);
+          return next;
+        });
+        return;
+      }
+      setCompanionState((prev) => {
+        const next: CompanionState = { ...prev, floating: false, dancing: false };
+        saveCompanionState(stickerChatKey, next);
+        return next;
+      });
+    },
+    [mode, teamMembers, effectiveTeamId, stickerChatKey]
+  );
 
   const handleMoveCompanion = useCallback(
-    (xPct: number, yPct: number, side: 'left' | 'right') => {
+    (id: string, xPct: number, yPct: number, side: 'left' | 'right') => {
+      if (mode === 'team') {
+        setTeamCompanions((prev) => {
+          const idx = Math.max(
+            0,
+            teamMembers.findIndex((m) => m.slug === id)
+          );
+          const base = prev[id] ?? defaultTeamMemberCompanionState(idx);
+          const next: Record<string, CompanionState> = {
+            ...prev,
+            [id]: { ...base, xPct, yPct, side },
+          };
+          saveTeamCompanionsState(effectiveTeamId, next);
+          return next;
+        });
+        return;
+      }
       setCompanionState((prev) => {
         const next: CompanionState = { ...prev, xPct, yPct, side };
         saveCompanionState(stickerChatKey, next);
         return next;
       });
     },
-    [stickerChatKey]
+    [mode, teamMembers, effectiveTeamId, stickerChatKey]
   );
 
-  const handleToggleCompanionDance = useCallback(() => {
-    setCompanionState((prev) => {
-      const next: CompanionState = { ...prev, dancing: !prev.dancing };
-      saveCompanionState(stickerChatKey, next);
-      return next;
-    });
-  }, [stickerChatKey]);
+  const handleToggleCompanionDance = useCallback(
+    (id: string) => {
+      if (mode === 'team') {
+        setTeamCompanions((prev) => {
+          const idx = Math.max(
+            0,
+            teamMembers.findIndex((m) => m.slug === id)
+          );
+          const base = prev[id] ?? defaultTeamMemberCompanionState(idx);
+          const next: Record<string, CompanionState> = {
+            ...prev,
+            [id]: { ...base, dancing: !base.dancing },
+          };
+          saveTeamCompanionsState(effectiveTeamId, next);
+          return next;
+        });
+        return;
+      }
+      setCompanionState((prev) => {
+        const next: CompanionState = { ...prev, dancing: !prev.dancing };
+        saveCompanionState(stickerChatKey, next);
+        return next;
+      });
+    },
+    [mode, teamMembers, effectiveTeamId, stickerChatKey]
+  );
+
+  const handleCelebrateCompanion = useCallback(
+    (id: string) => {
+      const sig: KuboReactionSignal = { kind: 'celebrate', nonce: Date.now() };
+      if (mode === 'team') {
+        setPerBotReactions((prev) => ({ ...prev, [id]: sig }));
+      } else {
+        setReactionSignal(sig);
+      }
+    },
+    [mode]
+  );
+
+  const getDecorViewport = useCallback(() => {
+    const root = chatRootRef.current;
+    if (!root) return undefined;
+    const rect = root.getBoundingClientRect();
+    const header = root.querySelector('.kubo-glass-header') as HTMLElement | null;
+    const headerH = header ? header.getBoundingClientRect().height : 0;
+    return {
+      width: rect.width,
+      height: rect.height,
+      minTopPx: Math.max(104, Math.ceil(headerH) + 10),
+    };
+  }, []);
 
   const handleAddSticker = useCallback(
     (presetId: string) => {
       setDecorHidden(false);
+      const viewport = getDecorViewport();
       setStickers((prev) => {
-        const next = [...prev, createPlacedSticker(presetId, prev.length)];
+        const next = [...prev, createPlacedSticker(presetId, prev, notes, viewport)];
         saveStickersForChat(stickerChatKey, next);
         return next;
       });
     },
-    [stickerChatKey]
+    [stickerChatKey, notes, getDecorViewport]
   );
 
   const handleUploadCustomSticker = useCallback(
     (dataUrl: string, label: string) => {
       setDecorHidden(false);
+      const viewport = getDecorViewport();
       setStickers((prev) => {
-        const next = [...prev, createCustomPlacedSticker(dataUrl, label, prev.length)];
+        const next = [
+          ...prev,
+          createCustomPlacedSticker(dataUrl, label, prev, notes, viewport),
+        ];
         saveStickersForChat(stickerChatKey, next);
         return next;
       });
     },
-    [stickerChatKey]
+    [stickerChatKey, notes, getDecorViewport]
   );
 
   const handleMoveSticker = useCallback(
@@ -577,13 +690,14 @@ export function ChatPanel({
   const handleAddPostIt = useCallback(
     (color: PostItColor) => {
       setDecorHidden(false);
+      const viewport = getDecorViewport();
       setNotes((prev) => {
-        const next = [...prev, createPlacedPostIt(color, prev.length)];
+        const next = [...prev, createPlacedPostIt(color, prev, stickers, viewport)];
         saveNotesForChat(stickerChatKey, next);
         return next;
       });
     },
-    [stickerChatKey]
+    [stickerChatKey, stickers, getDecorViewport]
   );
 
   const handleMoveNote = useCallback(
@@ -888,10 +1002,73 @@ export function ChatPanel({
     [bot, sending]
   );
 
-  const headerStageBots = useMemo<BotInfo[]>(() => {
-    if (mode === 'team') return teamMembers;
+  const floatingCompanionItems = useMemo<FloatingCompanionItem[]>(() => {
+    if (!hasSideMargins) return [];
+    if (mode === 'team') {
+      const items: FloatingCompanionItem[] = [];
+      teamMembers.forEach((member, idx) => {
+        const st = teamCompanions[member.slug] ?? defaultTeamMemberCompanionState(idx);
+        if (!st.floating) return;
+        const memberBusy =
+          member.status.state === 'thinking' ||
+          member.status.state === 'working' ||
+          (sending && activeBusyMember?.slug === member.slug);
+        const ownSig = perBotReactions[member.slug] ?? null;
+        const effectiveSig =
+          ownSig && (!reactionSignal || ownSig.nonce >= reactionSignal.nonce)
+            ? ownSig
+            : reactionSignal;
+        items.push({
+          id: member.slug,
+          bot: member,
+          isBusy: memberBusy,
+          state: st,
+          reactionSignal: effectiveSig,
+        });
+      });
+      return items;
+    }
+    if (!companionState.floating || !headerBotForState) return [];
+    const directBusy =
+      sending ||
+      headerBotForState.status.state === 'thinking' ||
+      headerBotForState.status.state === 'working';
+    return [
+      {
+        id: headerBotForState.slug,
+        bot: headerBotForState,
+        isBusy: directBusy,
+        state: companionState,
+        reactionSignal,
+      },
+    ];
+  }, [
+    hasSideMargins,
+    mode,
+    teamMembers,
+    teamCompanions,
+    sending,
+    activeBusyMember,
+    perBotReactions,
+    reactionSignal,
+    companionState,
+    headerBotForState,
+  ]);
+
+  const dockedHeaderBots = useMemo<BotInfo[]>(() => {
+    if (mode === 'team') {
+      if (!hasSideMargins) return teamMembers;
+      return teamMembers.filter((m, idx) => {
+        const st = teamCompanions[m.slug] ?? defaultTeamMemberCompanionState(idx);
+        return !st.floating;
+      });
+    }
+    if (hasSideMargins && companionState.floating) return [];
     return headerBotForState ? [headerBotForState] : [];
-  }, [mode, teamMembers, headerBotForState]);
+  }, [mode, hasSideMargins, teamMembers, teamCompanions, companionState.floating, headerBotForState]);
+
+  const anyCompanionFloating = floatingCompanionItems.length > 0;
+  const allCompanionsFloating = dockedHeaderBots.length === 0;
 
   const liveWorkingText = (() => {
     if (!sending) return '';
@@ -950,7 +1127,8 @@ export function ChatPanel({
 
   return (
     <div
-      className={`fb-chat-protagonist ${effectiveFloating ? 'is-companion-floating' : ''}`}
+      ref={chatRootRef}
+      className={`fb-chat-protagonist ${allCompanionsFloating ? 'is-companion-floating' : ''}`}
       style={themeStyle}
       onDragEnter={(e) => {
         if (!Array.from(e.dataTransfer.types).includes('Files')) return;
@@ -1001,19 +1179,14 @@ export function ChatPanel({
         onRemoveNote={handleRemoveNote}
       />
 
-      {/* Compañero 3D Libre al costado (único contexto WebGL cuando está desacoplado) */}
-      {effectiveFloating && (
+      {/* Compañero(s) 3D Libres al costado (independientes en modo equipo) */}
+      {anyCompanionFloating && (
         <FloatingKuboCompanion
-          bots={headerStageBots}
-          isTeam={mode === 'team'}
-          isBusy={isBusyNow}
+          items={floatingCompanionItems}
           theme={theme}
-          reactionSignal={reactionSignal}
-          state={companionState}
           onMove={handleMoveCompanion}
           onToggleDance={handleToggleCompanionDance}
-          onWave={() => setReactionSignal({ kind: 'wave', nonce: Date.now() })}
-          onCelebrate={() => setReactionSignal({ kind: 'celebrate', nonce: Date.now() })}
+          onCelebrate={handleCelebrateCompanion}
           onDock={handleDockCompanion}
         />
       )}
@@ -1023,13 +1196,13 @@ export function ChatPanel({
         <div className="kubo-header-grid">
           <div className="kubo-header-left" />
 
-          {/* Centro: Muñeco 3D de cuerpo entero girable 360° (solo cuando está acoplado) + burbujita de rol limpia */}
+          {/* Centro: Muñeco(s) 3D de cuerpo entero girable 360° (solo los acoplados) + burbujita de rol limpia */}
           <div className="kubo-header-center">
-            {!effectiveFloating && (
+            {dockedHeaderBots.length > 0 && (
               <div className="kubo-header-stage-shell">
                 <HeaderBotStage3D
-                  bots={headerStageBots}
-                  isTeam={mode === 'team'}
+                  bots={dockedHeaderBots}
+                  isTeam={dockedHeaderBots.length > 1}
                   isBusy={isBusyNow}
                   theme={theme}
                   reactionSignal={reactionSignal}
@@ -1039,8 +1212,16 @@ export function ChatPanel({
                     type="button"
                     className="kubo-undock-btn"
                     onClick={handleUndockCompanion}
-                    title="Sacar al costado"
-                    aria-label="Sacar al costado"
+                    title={
+                      mode === 'team'
+                        ? 'Sacar integrantes a ambos costados'
+                        : 'Sacar al costado'
+                    }
+                    aria-label={
+                      mode === 'team'
+                        ? 'Sacar integrantes a ambos costados'
+                        : 'Sacar al costado'
+                    }
                   >
                     <ArrowDownRight size={13} />
                   </button>

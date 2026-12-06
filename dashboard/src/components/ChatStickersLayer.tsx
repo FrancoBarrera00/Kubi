@@ -177,15 +177,142 @@ function pickOrganicRotation(seed: number): number {
   return values[Math.abs(seed) % values.length];
 }
 
-export function createPlacedSticker(presetId: string, existingCount: number): PlacedSticker {
-  const onRight = existingCount % 2 === 1;
-  const band = onRight ? 89 + (existingCount % 3) * 2.2 : 6 + (existingCount % 3) * 2.2;
-  const yPct = 24 + ((existingCount * 14) % 54);
+export interface DecorViewport {
+  width?: number;
+  height?: number;
+  minTopPx?: number;
+}
+
+/**
+ * Calcula una posición libre en las franjas laterales (alternando izq/der)
+ * evitando apilamientos mediante distancia mínima en píxeles (~72px+) y
+ * respetando siempre el tope superior seguro por debajo de la cabecera.
+ */
+function findFreeSidePosition(
+  existingItems: Array<{ xPct: number; yPct: number }>,
+  opts: {
+    minDistPx: number;
+    halfItemPx: number;
+    halfHeightPx: number;
+    preferRightFirst: boolean;
+    seed: number;
+    viewport?: DecorViewport;
+  }
+): { xPct: number; yPct: number } {
+  const width = opts.viewport?.width && opts.viewport.width > 0 ? opts.viewport.width : 1280;
+  const height = opts.viewport?.height && opts.viewport.height > 0 ? opts.viewport.height : 800;
+  const minTopPx = Math.max(104, opts.viewport?.minTopPx ?? 144);
+
+  const normalizedExisting = existingItems.map((item) => {
+    const c = clampToSideMargin(
+      item.xPct,
+      item.yPct,
+      width,
+      opts.halfItemPx,
+      height,
+      opts.halfHeightPx,
+      minTopPx
+    );
+    return {
+      xPx: (c.xPct / 100) * width,
+      yPx: (c.yPct / 100) * height,
+    };
+  });
+
+  // Generamos una grilla orgánica en ambas franjas laterales, alternando lados
+  const yStartPx = minTopPx + opts.halfHeightPx + 14;
+  const yEndPx = Math.max(yStartPx + 40, height - opts.halfHeightPx - 28);
+  const rowStepPx = Math.max(76, Math.min(108, opts.minDistPx + 10));
+  const rowYs: number[] = [];
+  for (let y = yStartPx; y <= yEndPx; y += rowStepPx) {
+    rowYs.push(y);
+  }
+  if (rowYs.length === 0) {
+    rowYs.push(yStartPx);
+  }
+
+  // Dos sub-columnas orgánicas por franja lateral (exterior e interior)
+  const leftColsPct = [5.5, 11.5];
+  const rightColsPct = [94.5, 88.5];
+
+  const candidates: Array<{ xPct: number; yPct: number }> = [];
+  for (let r = 0; r < rowYs.length; r++) {
+    const baseYPx = rowYs[r];
+    for (let colIdx = 0; colIdx < 2; colIdx++) {
+      const sideOrder: Array<'left' | 'right'> =
+        (r + colIdx + (opts.preferRightFirst ? 1 : 0)) % 2 === 1
+          ? ['right', 'left']
+          : ['left', 'right'];
+
+      for (const side of sideOrder) {
+        const rawXPct =
+          side === 'left'
+            ? leftColsPct[(colIdx + (r % 2)) % leftColsPct.length]
+            : rightColsPct[(colIdx + (r % 2)) % rightColsPct.length];
+        // Pequeño desplazamiento orgánico vertical para que no quede rígido
+        const yJitter = ((r * 13 + colIdx * 19 + (side === 'right' ? 9 : 0)) % 15) - 7;
+        const rawYPct = ((baseYPx + yJitter) / height) * 100;
+        const clamped = clampToSideMargin(
+          rawXPct,
+          rawYPct,
+          width,
+          opts.halfItemPx,
+          height,
+          opts.halfHeightPx,
+          minTopPx
+        );
+        candidates.push({ xPct: clamped.xPct, yPct: clamped.yPct });
+      }
+    }
+  }
+
+  if (normalizedExisting.length === 0 && candidates.length > 0) {
+    return candidates[Math.abs(opts.seed) % Math.min(2, candidates.length)];
+  }
+
+  let bestCandidate = candidates[0] ?? { xPct: 7, yPct: 30 };
+  let bestMinDist = -1;
+
+  for (const cand of candidates) {
+    const cx = (cand.xPct / 100) * width;
+    const cy = (cand.yPct / 100) * height;
+    let nearest = Infinity;
+    for (const ex of normalizedExisting) {
+      const dist = Math.hypot(cx - ex.xPx, cy - ex.yPx);
+      if (dist < nearest) nearest = dist;
+    }
+    if (nearest >= opts.minDistPx) {
+      return cand;
+    }
+    if (nearest > bestMinDist) {
+      bestMinDist = nearest;
+      bestCandidate = cand;
+    }
+  }
+
+  return bestCandidate;
+}
+
+export function createPlacedSticker(
+  presetId: string,
+  existingStickers: PlacedSticker[] = [],
+  existingNotes: PlacedPostIt[] = [],
+  viewport?: DecorViewport
+): PlacedSticker {
+  const existingCount = existingStickers.length;
+  const pos = findFreeSidePosition([...existingStickers, ...existingNotes], {
+    minDistPx: 76,
+    halfItemPx: 44,
+    halfHeightPx: 30,
+    preferRightFirst: existingCount % 2 === 1,
+    seed: existingCount,
+    viewport,
+  });
   return {
     uid: `stk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     presetId,
-    xPct: Math.max(4, Math.min(95, band)),
-    yPct: Math.max(20, Math.min(82, yPct)),
+    xPct: pos.xPct,
+    yPct: pos.yPct,
     rotation: pickOrganicRotation(existingCount),
   };
 }
@@ -193,9 +320,11 @@ export function createPlacedSticker(presetId: string, existingCount: number): Pl
 export function createCustomPlacedSticker(
   dataUrl: string,
   label: string,
-  existingCount: number
+  existingStickers: PlacedSticker[] = [],
+  existingNotes: PlacedPostIt[] = [],
+  viewport?: DecorViewport
 ): PlacedSticker {
-  const base = createPlacedSticker('custom', existingCount);
+  const base = createPlacedSticker('custom', existingStickers, existingNotes, viewport);
   return {
     ...base,
     customImageUrl: dataUrl,
@@ -203,16 +332,27 @@ export function createCustomPlacedSticker(
   };
 }
 
-export function createPlacedPostIt(color: PostItColor, existingCount: number): PlacedPostIt {
-  const onRight = existingCount % 2 === 0;
-  const band = onRight ? 90 : 9;
-  const yPct = 28 + ((existingCount * 18) % 46);
+export function createPlacedPostIt(
+  color: PostItColor,
+  existingNotes: PlacedPostIt[] = [],
+  existingStickers: PlacedSticker[] = [],
+  viewport?: DecorViewport
+): PlacedPostIt {
+  const existingCount = existingNotes.length;
+  const pos = findFreeSidePosition([...existingNotes, ...existingStickers], {
+    minDistPx: 132,
+    halfItemPx: 92,
+    halfHeightPx: 66,
+    preferRightFirst: existingCount % 2 === 0,
+    seed: existingCount,
+    viewport,
+  });
   return {
     uid: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     text: '',
     color,
-    xPct: band,
-    yPct: Math.max(22, Math.min(78, yPct)),
+    xPct: pos.xPct,
+    yPct: pos.yPct,
     rotation: pickOrganicRotation(existingCount + 2) * 0.5,
   };
 }
@@ -369,13 +509,7 @@ export function StickerPickerPopover({
               onClick={() => onPick(preset.id)}
               aria-label={`Pegar frase ${preset.label}`}
             >
-              <span
-                className="kubo-phrase-chip-preview"
-                style={{
-                  background: preset.bg,
-                  color: preset.textColor ?? '#FFFFFF',
-                }}
-              >
+              <span className="kubo-phrase-chip-preview">
                 {preset.phrase}
               </span>
             </button>
@@ -516,7 +650,7 @@ export function ChatStickersLayer({
   const layerRef = useRef<HTMLDivElement | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [focusedNoteUid, setFocusedNoteUid] = useState<string | null>(null);
-  const [layerWidth, setLayerWidth] = useState(0);
+  const [layerMetrics, setLayerMetrics] = useState({ width: 0, height: 0, minTopPx: 104 });
 
   const dragStateRef = useRef<{
     kind: 'sticker' | 'note';
@@ -526,19 +660,29 @@ export function ChatStickersLayer({
     offsetY: number;
   } | null>(null);
 
+  const hasItems = !hidden && (stickers.length > 0 || notes.length > 0);
+
   useEffect(() => {
+    if (!hasItems) return;
     const el = layerRef.current;
     if (!el) return;
-    const syncW = () => setLayerWidth(el.getBoundingClientRect().width);
-    syncW();
+    const headerEl = el.parentElement?.querySelector('.kubo-glass-header') as HTMLElement | null;
+    const syncMetrics = () => {
+      const rect = el.getBoundingClientRect();
+      const headerHeight = headerEl ? headerEl.getBoundingClientRect().height : 0;
+      const minTopPx = Math.max(104, Math.ceil(headerHeight) + 10);
+      setLayerMetrics({ width: rect.width, height: rect.height, minTopPx });
+    };
+    syncMetrics();
     if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(syncW);
+      const ro = new ResizeObserver(syncMetrics);
       ro.observe(el);
+      if (headerEl) ro.observe(headerEl);
       return () => ro.disconnect();
     }
-    window.addEventListener('resize', syncW);
-    return () => window.removeEventListener('resize', syncW);
-  }, []);
+    window.addEventListener('resize', syncMetrics);
+    return () => window.removeEventListener('resize', syncMetrics);
+  }, [hasItems]);
 
   useEffect(() => {
     const handleMove = (ev: PointerEvent) => {
@@ -547,6 +691,10 @@ export function ChatStickersLayer({
       if (!drag || !layer || ev.pointerId !== drag.pointerId) return;
       const rect = layer.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
+
+      const headerEl = layer.parentElement?.querySelector('.kubo-glass-header') as HTMLElement | null;
+      const headerHeight = headerEl ? headerEl.getBoundingClientRect().height : 0;
+      const minTopPx = Math.max(104, Math.ceil(headerHeight) + 10);
 
       const xPx = ev.clientX - rect.left - drag.offsetX;
       const yPx = ev.clientY - rect.top - drag.offsetY;
@@ -557,7 +705,10 @@ export function ChatStickersLayer({
         rawXPct,
         rawYPct,
         rect.width,
-        drag.kind === 'note' ? 92 : 44
+        drag.kind === 'note' ? 92 : 44,
+        rect.height,
+        drag.kind === 'note' ? 66 : 30,
+        minTopPx
       );
 
       if (drag.kind === 'sticker') {
@@ -596,28 +747,30 @@ export function ChatStickersLayer({
           : STICKER_PRESETS.find((p) => p.id === stk.presetId) ?? null;
         if (!isCustom && !preset) return null;
 
-        const safe = clampToSideMargin(stk.xPct, stk.yPct, layerWidth, 44);
+        const safe = clampToSideMargin(
+          stk.xPct,
+          stk.yPct,
+          layerMetrics.width,
+          44,
+          layerMetrics.height,
+          30,
+          layerMetrics.minTopPx
+        );
         const isDragging = draggingKey === `s:${stk.uid}`;
         const isPhrase = preset?.kind === 'phrase';
 
         return (
           <div
             key={stk.uid}
-            className={`kubo-placed-sticker kubo-vinyl-diecut ${
+            className={`kubo-placed-sticker kubo-sticker-crystal ${
               isDragging ? 'is-dragging' : ''
-            } ${isPhrase ? 'is-phrase' : ''} ${isCustom ? 'is-custom' : ''}`}
+            } ${isPhrase ? 'is-phrase' : ''} ${isCustom ? 'is-custom' : ''} ${
+              !isPhrase && !isCustom ? 'is-emoji' : ''
+            }`}
             style={{
               left: `${safe.xPct}%`,
               top: `${safe.yPct}%`,
               transform: `translate(-50%, -50%) rotate(${stk.rotation}deg)`,
-              ...(isPhrase && preset
-                ? {
-                    background: preset.bg,
-                    color: preset.textColor ?? '#FFFFFF',
-                  }
-                : !isCustom && preset
-                  ? { background: preset.bg }
-                  : {}),
             }}
             onPointerDown={(ev) => {
               if ((ev.target as HTMLElement).closest('.kubo-sticker-remove')) return;
@@ -671,7 +824,15 @@ export function ChatStickersLayer({
 
       {/* Post-its editables arrastrables */}
       {notes.map((note) => {
-        const safe = clampToSideMargin(note.xPct, note.yPct, layerWidth, 92);
+        const safe = clampToSideMargin(
+          note.xPct,
+          note.yPct,
+          layerMetrics.width,
+          92,
+          layerMetrics.height,
+          66,
+          layerMetrics.minTopPx
+        );
         const isDragging = draggingKey === `n:${note.uid}`;
         const isFocused = focusedNoteUid === note.uid;
 

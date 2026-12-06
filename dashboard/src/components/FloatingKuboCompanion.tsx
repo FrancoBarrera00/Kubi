@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowUpToLine, GripHorizontal, Hand, Music, PartyPopper } from 'lucide-react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { ArrowUpToLine, Music, PartyPopper } from 'lucide-react';
 import type { BotInfo } from '../types';
-import type { ThemeMode } from '../utils/colorContrast';
+import { getReadableAccentColor, type ThemeMode } from '../utils/colorContrast';
 import { HeaderBotStage3D, type KuboReactionSignal } from './HeaderBotStage3D';
 
 export interface CompanionState {
@@ -26,28 +26,54 @@ export function companionStorageKey(chatKey: string): string {
   return `kubo_companion_${chatKey}`;
 }
 
+export function teamCompanionsStorageKey(teamId: string): string {
+  return `kubo_team_companions_${teamId}`;
+}
+
+export function defaultTeamMemberCompanionState(index: number): CompanionState {
+  const side: 'left' | 'right' = index % 2 === 0 ? 'left' : 'right';
+  const row = Math.floor(index / 2);
+  const yPct = row === 0 ? 48 : Math.min(78, 34 + row * 28);
+  return {
+    floating: false,
+    side,
+    xPct: side === 'left' ? 9 : 91,
+    yPct,
+    dancing: false,
+  };
+}
+
+function sanitizeCompanionState(
+  raw: Partial<CompanionState> | undefined,
+  fallback: CompanionState
+): CompanionState {
+  if (!raw || typeof raw !== 'object') return fallback;
+  const side: 'left' | 'right' =
+    raw.side === 'left' || raw.side === 'right' ? raw.side : fallback.side;
+  return {
+    floating: Boolean(raw.floating),
+    side,
+    xPct:
+      typeof raw.xPct === 'number' && Number.isFinite(raw.xPct)
+        ? Math.max(4, Math.min(96, raw.xPct))
+        : side === 'left'
+          ? 9
+          : 91,
+    yPct:
+      typeof raw.yPct === 'number' && Number.isFinite(raw.yPct)
+        ? Math.max(18, Math.min(82, raw.yPct))
+        : fallback.yPct,
+    dancing: Boolean(raw.dancing),
+  };
+}
+
 export function loadCompanionState(chatKey: string): CompanionState {
   if (!chatKey) return DEFAULT_COMPANION_STATE;
   try {
     const raw = window.localStorage.getItem(companionStorageKey(chatKey));
     if (!raw) return DEFAULT_COMPANION_STATE;
     const parsed = JSON.parse(raw) as Partial<CompanionState>;
-    const side: 'left' | 'right' = parsed.side === 'left' ? 'left' : 'right';
-    return {
-      floating: Boolean(parsed.floating),
-      side,
-      xPct:
-        typeof parsed.xPct === 'number' && Number.isFinite(parsed.xPct)
-          ? Math.max(4, Math.min(96, parsed.xPct))
-          : side === 'left'
-            ? 9
-            : 91,
-      yPct:
-        typeof parsed.yPct === 'number' && Number.isFinite(parsed.yPct)
-          ? Math.max(18, Math.min(82, parsed.yPct))
-          : 48,
-      dancing: Boolean(parsed.dancing),
-    };
+    return sanitizeCompanionState(parsed, DEFAULT_COMPANION_STATE);
   } catch {
     return DEFAULT_COMPANION_STATE;
   }
@@ -62,20 +88,77 @@ export function saveCompanionState(chatKey: string, state: CompanionState): void
   }
 }
 
+export function loadTeamCompanionsState(
+  teamId: string,
+  memberSlugs: string[]
+): Record<string, CompanionState> {
+  const result: Record<string, CompanionState> = {};
+  let parsedMap: Record<string, Partial<CompanionState>> = {};
+  if (teamId) {
+    try {
+      const raw = window.localStorage.getItem(teamCompanionsStorageKey(teamId));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          parsedMap = parsed as Record<string, Partial<CompanionState>>;
+        }
+      }
+    } catch {
+      parsedMap = {};
+    }
+  }
+  memberSlugs.forEach((slug, idx) => {
+    const fallback = defaultTeamMemberCompanionState(idx);
+    result[slug] = sanitizeCompanionState(parsedMap[slug], fallback);
+  });
+  return result;
+}
+
+export function saveTeamCompanionsState(
+  teamId: string,
+  states: Record<string, CompanionState>
+): void {
+  if (!teamId) return;
+  try {
+    window.localStorage.setItem(teamCompanionsStorageKey(teamId), JSON.stringify(states));
+  } catch {
+    // Ignorar errores de almacenamiento
+  }
+}
+
 /**
  * Restringe cualquier coordenada (xPct, yPct) a las franjas laterales vacías
- * fuera de la columna central del chat (~780px) para nunca tapar mensajes.
+ * fuera de la columna central del chat (~780px) y por debajo de la cabecera
+ * cristalizada (minTopPx >= 96px) para nunca tapar mensajes ni cortarse arriba.
  */
 export function clampToSideMargin(
   rawXPct: number,
   rawYPct: number,
   containerWidth: number,
-  halfItemPx = 84
+  halfItemPx = 84,
+  containerHeight = 0,
+  halfHeightPx = 64,
+  minTopPx = 104,
+  forcedSide?: 'left' | 'right'
 ): { xPct: number; yPct: number; side: 'left' | 'right' } {
-  const yPct = Math.max(18, Math.min(82, rawYPct));
+  let yPct: number;
+  if (containerHeight > 0) {
+    const safeTopEdge = Math.max(96, minTopPx);
+    const minCenterPx = safeTopEdge + halfHeightPx;
+    const maxCenterPx = Math.max(minCenterPx, containerHeight - halfHeightPx - 16);
+    const rawYPx = (rawYPct / 100) * containerHeight;
+    const clampedYPx = Math.max(minCenterPx, Math.min(maxCenterPx, rawYPx));
+    yPct = Math.max(10, Math.min(92, (clampedYPx / containerHeight) * 100));
+  } else {
+    yPct = Math.max(22, Math.min(82, rawYPct));
+  }
+
   if (containerWidth <= 0) {
-    const side: 'left' | 'right' = rawXPct < 50 ? 'left' : 'right';
-    const xPct = side === 'left' ? Math.max(5, Math.min(16, rawXPct)) : Math.max(84, Math.min(95, rawXPct));
+    const side: 'left' | 'right' = forcedSide ?? (rawXPct < 50 ? 'left' : 'right');
+    const xPct =
+      side === 'left'
+        ? Math.max(5, Math.min(16, rawXPct))
+        : Math.max(84, Math.min(95, rawXPct));
     return { xPct, yPct, side };
   }
 
@@ -90,71 +173,79 @@ export function clampToSideMargin(
   const minRightPx = Math.min(maxRightPx, containerWidth - freeMargin + halfItemPx * 0.65);
 
   const rawXPx = (rawXPct / 100) * containerWidth;
-  let clampedPx: number;
-  let side: 'left' | 'right';
-
-  if (rawXPx < containerWidth / 2) {
-    side = 'left';
-    clampedPx = Math.max(minLeftPx, Math.min(maxLeftPx, rawXPx));
-  } else {
-    side = 'right';
-    clampedPx = Math.max(minRightPx, Math.min(maxRightPx, rawXPx));
-  }
+  const side: 'left' | 'right' = forcedSide ?? (rawXPx < containerWidth / 2 ? 'left' : 'right');
+  const clampedPx =
+    side === 'left'
+      ? Math.max(minLeftPx, Math.min(maxLeftPx, rawXPx))
+      : Math.max(minRightPx, Math.min(maxRightPx, rawXPx));
 
   const xPct = Math.max(3, Math.min(97, (clampedPx / containerWidth) * 100));
   return { xPct, yPct, side };
 }
 
-interface FloatingKuboCompanionProps {
-  bots: BotInfo[];
-  isTeam: boolean;
+export interface FloatingCompanionItem {
+  id: string;
+  bot: BotInfo;
   isBusy: boolean;
-  theme: ThemeMode;
-  reactionSignal: KuboReactionSignal | null;
   state: CompanionState;
-  onMove: (xPct: number, yPct: number, side: 'left' | 'right') => void;
-  onToggleDance: () => void;
-  onWave: () => void;
-  onCelebrate: () => void;
-  onDock: () => void;
+  reactionSignal: KuboReactionSignal | null;
+}
+
+interface FloatingKuboCompanionProps {
+  items: FloatingCompanionItem[];
+  theme: ThemeMode;
+  onMove: (id: string, xPct: number, yPct: number, side: 'left' | 'right') => void;
+  onToggleDance: (id: string) => void;
+  onCelebrate: (id: string) => void;
+  onDock: (id: string) => void;
 }
 
 export function FloatingKuboCompanion({
-  bots,
-  isTeam,
-  isBusy,
+  items,
   theme,
-  reactionSignal,
-  state,
   onMove,
   onToggleDance,
-  onWave,
   onCelebrate,
   onDock,
 }: FloatingKuboCompanionProps) {
   const layerRef = useRef<HTMLDivElement | null>(null);
-  const [draggingPos, setDraggingPos] = useState(false);
-  const [menuPinned, setMenuPinned] = useState(false);
-  const [containerWidth, setContainerWidth] = useState(0);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [crossingId, setCrossingId] = useState<string | null>(null);
+  const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
+  const crossingTimerRef = useRef<number | null>(null);
 
   const dragRef = useRef<{
+    id: string;
     pointerId: number;
     offsetX: number;
     offsetY: number;
+    side: 'left' | 'right';
+    anchorX: number;
   } | null>(null);
 
   useEffect(() => {
     const el = layerRef.current;
     if (!el) return;
-    const updateWidth = () => setContainerWidth(el.getBoundingClientRect().width);
-    updateWidth();
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      setContainerSize({ width: rect.width, height: rect.height });
+    };
+    updateSize();
     if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(updateWidth);
+      const ro = new ResizeObserver(updateSize);
       ro.observe(el);
       return () => ro.disconnect();
     }
-    window.addEventListener('resize', updateWidth);
-    return () => window.removeEventListener('resize', updateWidth);
+    window.addEventListener('resize', updateSize);
+    return () => window.removeEventListener('resize', updateSize);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (crossingTimerRef.current !== null) {
+        window.clearTimeout(crossingTimerRef.current);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -169,15 +260,58 @@ export function FloatingKuboCompanion({
       const yPx = ev.clientY - rect.top - drag.offsetY;
       const rawXPct = (xPx / rect.width) * 100;
       const rawYPct = (yPx / rect.height) * 100;
-      const clamped = clampToSideMargin(rawXPct, rawYPct, rect.width, isTeam ? 105 : 84);
-      onMove(clamped.xPct, clamped.yPct, clamped.side);
+
+      // Cruce fluido con anticipación + histéresis para saltar al margen opuesto sin trabarse
+      const centralColWidth = 780;
+      const freeMargin = Math.max(0, (rect.width - centralColWidth) / 2);
+      const halfItemPx = 82;
+      const maxLeftPx = Math.max(halfItemPx, freeMargin - halfItemPx * 0.65);
+      const minRightPx = Math.min(rect.width - halfItemPx, rect.width - freeMargin + halfItemPx * 0.65);
+      const crossIntentPx = Math.min(110, Math.max(56, centralColWidth * 0.14));
+
+      let nextSide = drag.side;
+      if (drag.side === 'left') {
+        if (xPx < drag.anchorX) {
+          drag.anchorX = xPx;
+        } else if (xPx > maxLeftPx + crossIntentPx && xPx > drag.anchorX + 44) {
+          nextSide = 'right';
+          drag.side = 'right';
+          drag.anchorX = xPx;
+          setCrossingId(drag.id);
+          if (crossingTimerRef.current !== null) window.clearTimeout(crossingTimerRef.current);
+          crossingTimerRef.current = window.setTimeout(() => setCrossingId(null), 280);
+        }
+      } else {
+        if (xPx > drag.anchorX) {
+          drag.anchorX = xPx;
+        } else if (xPx < minRightPx - crossIntentPx && xPx < drag.anchorX - 44) {
+          nextSide = 'left';
+          drag.side = 'left';
+          drag.anchorX = xPx;
+          setCrossingId(drag.id);
+          if (crossingTimerRef.current !== null) window.clearTimeout(crossingTimerRef.current);
+          crossingTimerRef.current = window.setTimeout(() => setCrossingId(null), 280);
+        }
+      }
+
+      const clamped = clampToSideMargin(
+        rawXPct,
+        rawYPct,
+        rect.width,
+        halfItemPx,
+        rect.height,
+        86,
+        104,
+        nextSide
+      );
+      onMove(drag.id, clamped.xPct, clamped.yPct, clamped.side);
     };
 
     const handleUp = (ev: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag || ev.pointerId !== drag.pointerId) return;
       dragRef.current = null;
-      setDraggingPos(false);
+      setDraggingId(null);
     };
 
     window.addEventListener('pointermove', handleMove);
@@ -188,31 +322,31 @@ export function FloatingKuboCompanion({
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
     };
-  }, [isTeam, onMove]);
+  }, [onMove]);
 
-  const safePos = clampToSideMargin(
-    state.xPct,
-    state.yPct,
-    containerWidth,
-    isTeam ? 105 : 84
-  );
-
-  const stageSize = isTeam ? 142 : 164;
-
-  const startPositionDrag = (ev: React.PointerEvent<HTMLElement>) => {
+  const startPositionDrag = (
+    itemId: string,
+    currentSide: 'left' | 'right',
+    ev: React.PointerEvent<HTMLElement>
+  ) => {
     if (ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
-    const card = (ev.currentTarget.closest('.kubo-companion-node') as HTMLElement | null);
+    const layerRect = layerRef.current?.getBoundingClientRect();
+    const card = ev.currentTarget.closest('.kubo-companion-node') as HTMLElement | null;
     const rect = card?.getBoundingClientRect();
     const centerX = rect ? rect.left + rect.width / 2 : ev.clientX;
     const centerY = rect ? rect.top + rect.height / 2 : ev.clientY;
+    const startXPx = layerRect ? centerX - layerRect.left : ev.clientX;
     dragRef.current = {
+      id: itemId,
       pointerId: ev.pointerId,
       offsetX: ev.clientX - centerX,
       offsetY: ev.clientY - centerY,
+      side: currentSide,
+      anchorX: startXPx,
     };
-    setDraggingPos(true);
+    setDraggingId(itemId);
     try {
       ev.currentTarget.setPointerCapture(ev.pointerId);
     } catch {
@@ -220,120 +354,144 @@ export function FloatingKuboCompanion({
     }
   };
 
+  if (items.length === 0) return null;
+
+  const stageSize = items.length > 1 ? 150 : 162;
+
   return (
-    <div ref={layerRef} className="kubo-companion-layer" aria-label="Compañero 3D libre">
-      <div
-        className={`kubo-companion-node ${draggingPos ? 'is-moving' : ''} ${
-          state.dancing ? 'is-dancing' : ''
-        } ${menuPinned ? 'menu-open' : ''}`}
-        style={{
+    <div ref={layerRef} className="kubo-companion-layer" aria-label="Compañeros 3D libres">
+      {items.map((item) => {
+        const safePos = clampToSideMargin(
+          item.state.xPct,
+          item.state.yPct,
+          containerSize.width,
+          82,
+          containerSize.height,
+          86,
+          104,
+          item.state.side
+        );
+        const isMoving = draggingId === item.id;
+        const isCrossing = crossingId === item.id;
+        const readable = getReadableAccentColor(item.bot.status.color, theme);
+        const nodeStyle = {
           left: `${safePos.xPct}%`,
           top: `${safePos.yPct}%`,
-        }}
-        onClick={(ev) => {
-          if ((ev.target as HTMLElement).closest('button')) return;
-          setMenuPinned((v) => !v);
-        }}
-        onMouseLeave={() => setMenuPinned(false)}
-      >
-        {/* Notas musicales flotantes cuando está en modo Bailar */}
-        {state.dancing && (
-          <div className="kubo-dance-notes" aria-hidden="true">
-            <span className="kubo-dance-note n1">♪</span>
-            <span className="kubo-dance-note n2">♫</span>
-            <span className="kubo-dance-note n3">♪</span>
+          '--bot-accent': readable.accent,
+          '--bot-accent-rgb': `${readable.rgb.r}, ${readable.rgb.g}, ${readable.rgb.b}`,
+        } as CSSProperties;
+
+        return (
+          <div
+            key={item.id}
+            className={`kubo-companion-node ${isMoving ? 'is-moving' : ''} ${
+              isCrossing ? 'is-crossing' : ''
+            } ${item.state.dancing ? 'is-dancing' : ''}`}
+            tabIndex={0}
+            style={nodeStyle}
+            data-bot-slug={item.bot.slug}
+            aria-label={`Compañero 3D ${item.bot.name}`}
+          >
+            {/* Notas musicales flotantes cuando está en modo Bailar */}
+            {item.state.dancing && (
+              <div className="kubo-dance-notes" aria-hidden="true">
+                <span className="kubo-dance-note n1">♪</span>
+                <span className="kubo-dance-note n2">♫</span>
+                <span className="kubo-dance-note n3">♪</span>
+              </div>
+            )}
+
+            {/* Aura ambiental suave en la base del Kubo */}
+            <div
+              className={`kubo-companion-aura ${item.isBusy ? 'is-busy' : ''}`}
+              aria-hidden="true"
+            />
+
+            {/* Visor 3D individual (giro 360° en el cuerpo; Shift/Alt+arrastre mueve posición) */}
+            <div
+              className="kubo-companion-stage-wrap"
+              onPointerDownCapture={(ev) => {
+                if (ev.shiftKey || ev.altKey) {
+                  startPositionDrag(item.id, safePos.side, ev);
+                }
+              }}
+            >
+              <HeaderBotStage3D
+                bots={[item.bot]}
+                isTeam={false}
+                isBusy={item.isBusy}
+                isDancing={item.state.dancing}
+                lookTowardSide={safePos.side}
+                theme={theme}
+                reactionSignal={item.reactionSignal}
+                size={stageSize}
+              />
+
+              {/* Zona de agarre directa e invisible en la base del personaje (sin cartel "Mover") */}
+              <div
+                className="kubo-companion-base-drag"
+                role="button"
+                tabIndex={-1}
+                title={`Arrastrá la base para mover a ${item.bot.name} por los costados`}
+                aria-label={`Mover a ${item.bot.name}`}
+                onPointerDown={(ev) => startPositionDrag(item.id, safePos.side, ev)}
+              >
+                <span className="kubo-companion-base-pill" aria-hidden="true" />
+              </div>
+            </div>
+
+            {/* Mini-barra flotante minimalista: 3 íconos circulares translúcidos solo al hover */}
+            <div
+              className="kubo-companion-minibar"
+              role="toolbar"
+              aria-label={`Acciones de ${item.bot.name}`}
+            >
+              <button
+                type="button"
+                className={`kubo-companion-mini-btn ${item.state.dancing ? 'is-active' : ''}`}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  onToggleDance(item.id);
+                }}
+                data-tooltip={item.state.dancing ? 'Pausar baile' : 'Bailar'}
+                title={item.state.dancing ? 'Pausar baile' : 'Bailar'}
+                aria-label={item.state.dancing ? `Pausar baile de ${item.bot.name}` : `Bailar (${item.bot.name})`}
+                aria-pressed={item.state.dancing}
+              >
+                <Music size={13} />
+              </button>
+
+              <button
+                type="button"
+                className="kubo-companion-mini-btn"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  onCelebrate(item.id);
+                }}
+                data-tooltip="Festejar"
+                title="Festejar"
+                aria-label={`Festejar (${item.bot.name})`}
+              >
+                <PartyPopper size={13} />
+              </button>
+
+              <button
+                type="button"
+                className="kubo-companion-mini-btn is-dock"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  onDock(item.id);
+                }}
+                data-tooltip="Volver arriba"
+                title="Volver arriba"
+                aria-label={`Volver arriba (${item.bot.name})`}
+              >
+                <ArrowUpToLine size={13} />
+              </button>
+            </div>
           </div>
-        )}
-
-        {/* Aura ambiental suave en la base del Kubo */}
-        <div
-          className={`kubo-companion-aura ${isBusy ? 'is-busy' : ''}`}
-          aria-hidden="true"
-        />
-
-        {/* Único contexto WebGL del Kubo (tamaño protagonista, giro 360° intacto) */}
-        <div className="kubo-companion-stage-wrap">
-          <HeaderBotStage3D
-            bots={bots}
-            isTeam={isTeam}
-            isBusy={isBusy}
-            isDancing={state.dancing}
-            lookTowardSide={safePos.side}
-            theme={theme}
-            reactionSignal={reactionSignal}
-            size={stageSize}
-          />
-        </div>
-
-        {/* Agarre discreto para mover al Kubo libremente por los márgenes */}
-        <div
-          className="kubo-companion-drag-handle"
-          role="button"
-          tabIndex={0}
-          title="Arrastrá para mover al Kubo por los costados"
-          aria-label="Mover al Kubo por los costados"
-          onPointerDown={startPositionDrag}
-        >
-          <GripHorizontal size={13} />
-          <span>Mover</span>
-        </div>
-
-        {/* Menú rápido flotante (aparece al hacer hover o clic) */}
-        <div className="kubo-companion-menu" role="toolbar" aria-label="Acciones del compañero 3D">
-          <button
-            type="button"
-            className={`kubo-companion-action ${state.dancing ? 'is-active' : ''}`}
-            onClick={(ev) => {
-              ev.stopPropagation();
-              onToggleDance();
-            }}
-            title={state.dancing ? 'Pausar baile' : 'Hacer bailar al Kubo'}
-            aria-pressed={state.dancing}
-          >
-            <Music size={12} />
-            <span>Bailar</span>
-          </button>
-
-          <button
-            type="button"
-            className="kubo-companion-action"
-            onClick={(ev) => {
-              ev.stopPropagation();
-              onWave();
-            }}
-            title="Saludar"
-          >
-            <Hand size={12} />
-            <span>Saludar</span>
-          </button>
-
-          <button
-            type="button"
-            className="kubo-companion-action"
-            onClick={(ev) => {
-              ev.stopPropagation();
-              onCelebrate();
-            }}
-            title="Festejar con giro 360° y confeti"
-          >
-            <PartyPopper size={12} />
-            <span>Festejar</span>
-          </button>
-
-          <button
-            type="button"
-            className="kubo-companion-action is-dock"
-            onClick={(ev) => {
-              ev.stopPropagation();
-              onDock();
-            }}
-            title="Volver arriba a la cabecera"
-          >
-            <ArrowUpToLine size={12} />
-            <span>Volver arriba</span>
-          </button>
-        </div>
-      </div>
+        );
+      })}
     </div>
   );
 }

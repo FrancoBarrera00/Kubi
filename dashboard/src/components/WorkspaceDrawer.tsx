@@ -419,8 +419,11 @@ export function WorkspaceDrawer({
           </div>
         ) : (
           <div className="ws-memory-panel fb-drawer-body">
-            <div className="ws-memory-toolbar">
-              {mode === 'team' ? (
+            <div className="ws-memory-intro">
+              <p className="ws-memory-intro-title">
+                Notas y preferencias que recuerda este Kubo
+              </p>
+              {mode === 'team' && (
                 <div className="ws-memory-switcher">
                   {teamMembers.map((member) => (
                     <button
@@ -436,47 +439,7 @@ export function WorkspaceDrawer({
                     </button>
                   ))}
                 </div>
-              ) : (
-                <span className="ws-memory-path">
-                  bots/{memoryTargetBot?.slug ?? ''}/memoria.md
-                </span>
               )}
-
-              <div className="ws-memory-actions">
-                {memorySavedBadge && (
-                  <span className="mem-saved-pill">
-                    <Check size={12} />
-                    Guardado
-                  </span>
-                )}
-                {memoryDirty && (
-                  <button
-                    type="button"
-                    className="mini-btn"
-                    onClick={() => {
-                      setMemoryDraft(serverMemoria);
-                      setMemoryDirty(false);
-                      setMemoryError(null);
-                    }}
-                    title="Descartar cambios no guardados"
-                  >
-                    <RotateCcw size={13} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="attach-btn primary mem-save-btn"
-                  onClick={() => void handleSaveMemory()}
-                  disabled={!memoryDirty || savingMemory || !memoryTargetBot}
-                >
-                  {savingMemory ? (
-                    <Loader2 size={12} className="spin" />
-                  ) : (
-                    <Save size={12} />
-                  )}
-                  <span>{savingMemory ? 'Guardando...' : 'Guardar'}</span>
-                </button>
-              </div>
             </div>
 
             {memoryError && <div className="chat-error-box">{memoryError}</div>}
@@ -489,14 +452,53 @@ export function WorkspaceDrawer({
                 setMemoryDirty(true);
                 setMemorySavedBadge(false);
               }}
-              spellCheck={false}
-              placeholder="# Memoria del Bot..."
+              spellCheck
+              placeholder="Escribí preferencias, datos útiles o recordatorios para este Kubo..."
             />
 
-            <p className="ws-memory-hint">
-              Las preferencias y decisiones acá guardadas se inyectan automáticamente en cada
-              conversación con {memoryTargetBot?.name ?? 'el bot'}. Nunca guardes claves ni tokens.
-            </p>
+            <div className="ws-memory-footer">
+              <p className="ws-memory-hint">
+                Se usa automáticamente en cada charla con {memoryTargetBot?.name ?? 'este Kubo'}.
+                Nunca guardes claves ni tokens.
+              </p>
+
+              <div className="ws-memory-actions">
+                {memorySavedBadge && (
+                  <span className="mem-saved-pill" role="status">
+                    <Check size={12} />
+                    <span>Guardado ✓</span>
+                  </span>
+                )}
+                {memoryDirty && (
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => {
+                      setMemoryDraft(serverMemoria);
+                      setMemoryDirty(false);
+                      setMemoryError(null);
+                    }}
+                    title="Descartar cambios no guardados"
+                    aria-label="Descartar cambios no guardados"
+                  >
+                    <RotateCcw size={13} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="primary-btn mem-save-btn"
+                  onClick={() => void handleSaveMemory()}
+                  disabled={!memoryDirty || savingMemory || !memoryTargetBot}
+                >
+                  {savingMemory ? (
+                    <Loader2 size={13} className="spin" />
+                  ) : (
+                    <Save size={13} />
+                  )}
+                  <span>{savingMemory ? 'Guardando...' : 'Guardar memoria'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </aside>
