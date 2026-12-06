@@ -93,83 +93,98 @@ const ToyVectorPortrait = memo(function ToyVectorPortrait({
         <rect x="34" y="10" width="13" height="7" rx="2.5" fill={metalColor} />
       )}
 
-      {/* Silueta principal del cuerpo (10 formas) */}
+      {/* Silueta principal del cuerpo (10 formas esculpidas) */}
       {bodyType === 'owlCapsule' && (
         <g>
-          <polygon points="16,13 24,18 18,24" fill={primaryColor} />
-          <polygon points="48,13 40,18 46,24" fill={primaryColor} />
+          <path d="M18 19 C17 12 22 11 25 17 Z" fill={primaryColor} />
+          <path d="M46 19 C47 12 42 11 39 17 Z" fill={primaryColor} />
           <rect x="14" y="15" width="36" height="39" rx="18" fill={primaryColor} />
-          <path d="M16 42 Q32 34 48 42 L48 54 L16 54 Z" fill={secondaryColor} opacity="0.9" />
+          <ellipse cx="32" cy="43" rx="12" ry="9" fill={recipe.softAccentColor} opacity="0.92" />
         </g>
       )}
       {bodyType === 'organicCube' && (
         <g>
-          <rect x="13" y="15" width="38" height="37" rx="12" fill={primaryColor} />
-          <rect x="20" y="40" width="24" height="10" rx="5" fill={secondaryColor} opacity="0.88" />
+          <rect x="13" y="15" width="38" height="37" rx="13" fill={primaryColor} />
+          <rect x="20" y="40" width="24" height="9" rx="4.5" fill={recipe.softAccentColor} opacity="0.9" />
         </g>
       )}
       {bodyType === 'androidChubby' && (
         <g>
-          <circle cx="11.5" cy="33" r="4" fill={secondaryColor} />
-          <circle cx="52.5" cy="33" r="4" fill={secondaryColor} />
-          <rect x="14" y="15" width="36" height="38" rx="17" fill={primaryColor} />
-          <rect x="15" y="43" width="34" height="4.5" rx="2" fill={secondaryColor} />
+          <rect x="11.5" y="25" width="3" height="8" rx="1.5" fill={secondaryColor} />
+          <rect x="49.5" y="25" width="3" height="8" rx="1.5" fill={secondaryColor} />
+          <rect x="15" y="14" width="34" height="23" rx="11.5" fill={primaryColor} />
+          <rect x="23" y="36.5" width="18" height="2.6" rx="1.3" fill={secondaryColor} />
+          <path d="M18 39 Q32 38 46 39 L43 52 Q32 55 21 52 Z" fill={primaryColor} />
         </g>
       )}
       {bodyType === 'flameDrop' && (
         <g>
           <path
-            d="M34 10 C43 18 50 27 50 38 C50 48 42 54 32 54 C22 54 14 48 14 38 C14 27 23 17 34 10 Z"
+            d="M35 10 C42 18 49 28 49 38 C49 48 41.5 54 32 54 C22.5 54 15 48 15 38 C15 26 26 16 35 10 Z"
             fill={primaryColor}
           />
-          <ellipse cx="32" cy="44" rx="12" ry="7" fill={secondaryColor} opacity="0.82" />
+          <ellipse cx="32" cy="44" rx="11.5" ry="6.8" fill={recipe.softAccentColor} opacity="0.88" />
         </g>
       )}
       {bodyType === 'hoodedSphere' && (
         <g>
-          <circle cx="32" cy="34" r="19.5" fill={primaryColor} />
-          <ellipse cx="32" cy="33" rx="14" ry="11.5" fill={secondaryColor} />
+          <path
+            d="M32 13 C44 13 51.5 22 51.5 34 C51.5 46 44 53 32 53 C20 53 12.5 46 12.5 34 C12.5 22 20 13 32 13 Z"
+            fill={primaryColor}
+          />
+          <ellipse
+            cx="32"
+            cy="32.5"
+            rx="14"
+            ry="11"
+            fill={secondaryColor}
+            stroke={primaryColor}
+            strokeWidth="2.4"
+          />
+          <line x1="27" y1="45" x2="26.5" y2="50" stroke={recipe.softAccentColor} strokeWidth="2" strokeLinecap="round" />
+          <line x1="37" y1="45" x2="37.5" y2="50" stroke={recipe.softAccentColor} strokeWidth="2" strokeLinecap="round" />
         </g>
       )}
       {bodyType === 'bentoFolder' && (
         <g>
-          <rect x="12" y="16" width="40" height="35" rx="10" fill={primaryColor} />
-          <rect x="12" y="41" width="40" height="10" rx="5" fill={secondaryColor} />
+          <rect x="12" y="23" width="40" height="28" rx="9" fill={primaryColor} />
+          <rect x="11.5" y="15.5" width="41" height="10" rx="5" fill={recipe.softAccentColor} />
+          <rect x="11.5" y="42.5" width="41" height="3.2" rx="1.5" fill={secondaryColor} />
         </g>
       )}
       {bodyType === 'softCloud' && (
         <g>
-          <circle cx="22" cy="27" r="11" fill={primaryColor} />
-          <circle cx="42" cy="27" r="11" fill={primaryColor} />
-          <circle cx="32" cy="21" r="12" fill={primaryColor} />
-          <rect x="11" y="25" width="42" height="24" rx="12" fill={primaryColor} />
-          <ellipse cx="32" cy="45" rx="15" ry="5" fill={secondaryColor} opacity="0.72" />
+          <circle cx="28.5" cy="24" r="11.5" fill={primaryColor} />
+          <circle cx="41" cy="28" r="9.5" fill={primaryColor} />
+          <circle cx="19.5" cy="31" r="8" fill={primaryColor} />
+          <rect x="10.5" y="28" width="43" height="21" rx="10.5" fill={primaryColor} />
         </g>
       )}
       {bodyType === 'cuteGhost' && (
         <g>
           <path
-            d="M15 34 C15 20 22 14 32 14 C42 14 49 20 49 34 L49 50 Q44.5 54.5 40 50 Q36 54.5 32 50 Q28 54.5 24 50 Q19.5 54.5 15 50 Z"
+            d="M16 33 C16 20 22.5 14 32 14 C41.5 14 48 20 48 33 L49.5 50 Q45 54 40.5 50 Q36.2 54 32 50 Q27.8 54 23.5 50 Q19 54 14.5 50 Z"
             fill={primaryColor}
           />
-          <ellipse cx="32" cy="48" rx="14" ry="3.5" fill={secondaryColor} opacity="0.45" />
         </g>
       )}
       {bodyType === 'roundedDiamond' && (
         <g>
-          <path
-            d="M32 11 Q36 11 49 27 Q52 32 49 37 Q36 53 32 53 Q28 53 15 37 Q12 32 15 27 Q28 11 32 11 Z"
+          <polygon
+            points="25,13 39,13 50,26 50,39 37,53 27,53 14,39 14,26"
+            strokeLinejoin="round"
+            stroke={primaryColor}
+            strokeWidth="3"
             fill={primaryColor}
           />
-          <ellipse cx="32" cy="42" rx="13" ry="3.6" fill={secondaryColor} opacity="0.85" />
+          <polygon points="26,15 38,15 46,26 18,26" fill={recipe.softAccentColor} opacity="0.32" />
         </g>
       )}
       {bodyType === 'retroRobot' && (
         <g>
-          <rect x="8.5" y="25" width="4.5" height="10" rx="2" fill={metalColor} />
-          <rect x="51" y="25" width="4.5" height="10" rx="2" fill={metalColor} />
-          <rect x="13" y="15" width="38" height="29" rx="8" fill={primaryColor} />
-          <rect x="21" y="45" width="22" height="9" rx="4" fill={secondaryColor} />
+          <rect x="12.5" y="15" width="39" height="30" rx="7.5" fill={primaryColor} />
+          <rect x="16" y="18.5" width="32" height="21" rx="5" fill={recipe.softAccentColor} opacity="0.35" />
+          <rect x="21" y="46" width="22" height="6.5" rx="3" fill={secondaryColor} />
         </g>
       )}
 

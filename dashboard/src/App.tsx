@@ -456,6 +456,7 @@ export function App() {
 
       {showCreateBotModal && (
         <CreateBotModal
+          theme={theme}
           onCreated={(newBot) => {
             setLiveBots((prev) =>
               prev.some((b) => b.slug === newBot.slug) ? prev : [...prev, newBot]
@@ -487,6 +488,7 @@ export function App() {
         <CreateBotModal
           key={`edit-${editingBot.slug}`}
           initial={editingBot}
+          theme={theme}
           onCreated={(updated) => {
             setLiveBots((prev) => prev.map((b) => (b.slug === updated.slug ? updated : b)));
           }}

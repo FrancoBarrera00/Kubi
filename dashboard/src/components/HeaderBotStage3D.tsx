@@ -17,6 +17,8 @@ interface HeaderBotStage3DProps {
   isDancing?: boolean;
   lookTowardSide?: 'left' | 'right' | null;
   theme?: ThemeMode;
+  /** Muestra una sombra de contacto radial ultra suave debajo (true en Modal; false en Header y Compañero Libre) */
+  showContactShadow?: boolean;
   reactionSignal?: KuboReactionSignal | null;
   size?: number;
 }
@@ -59,20 +61,21 @@ const AXIS_X = new THREE.Vector3(1, 0, 0);
 const TEMP_QUAT_Y = new THREE.Quaternion();
 const TEMP_QUAT_X = new THREE.Quaternion();
 
-function characterSignature(bot: BotInfo): string {
+function characterSignature(bot: BotInfo, showShadow: boolean): string {
   return [
     bot.slug,
     bot.status.bodyType ?? '',
     bot.status.faceStyle ?? '',
     bot.status.headAccessory ?? '',
     bot.status.floatingProp ?? '',
+    showShadow ? 'sh1' : 'sh0',
   ].join('|');
 }
 
 /**
- * Mini-visor 3D transparente (alpha: true) sin recorte circular para la cabecera del chat.
+ * Visor 3D transparente (alpha: true) sin pedestal ni recorte circular.
  * Soporta giro libre 360° interactivo estilo trackball con inercia y retorno elástico al frente,
- * reacciones en tiempo real al chatear e iluminación adaptada a Modo Claro/Oscuro.
+ * reacciones en tiempo real e iluminación PBR de estudio de 3 puntos adaptada a Modo Claro/Oscuro.
  */
 export const HeaderBotStage3D = memo(function HeaderBotStage3D({
   bots,
@@ -81,6 +84,7 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
   isDancing = false,
   lookTowardSide = null,
   theme = 'dark',
+  showContactShadow = false,
   reactionSignal = null,
   size = 104,
 }: HeaderBotStage3DProps) {
@@ -91,7 +95,6 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
   const width = isTeam ? Math.round(size * 1.85) : size;
   const height = size;
 
-  // Inicializar un único WebGLRenderer transparente persistente mientras el header esté montado
   useEffect(() => {
     const container = hostRef.current;
     if (!container) return;
@@ -110,6 +113,7 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
       renderer.setPixelRatio(dpr);
       renderer.setSize(width, height, false);
       renderer.setClearColor(0x000000, 0);
+      renderer.clear();
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.1;
       renderer.domElement.style.width = '100%';
@@ -123,7 +127,7 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
       const roomEnv = new RoomEnvironment();
       envTarget = pmrem.fromScene(roomEnv, 0.045);
       scene.environment = envTarget.texture;
-      scene.environmentIntensity = 0.72;
+      scene.environmentIntensity = 0.68;
       roomEnv.dispose();
       pmrem.dispose();
       container.appendChild(renderer.domElement);
@@ -131,31 +135,35 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
       return;
     }
 
-    const hemiLight = new THREE.HemisphereLight('#F8FAFC', '#1E293B', 0.82);
+    // Iluminación de estudio de 3 puntos + hemisférica suave
+    const hemiLight = new THREE.HemisphereLight('#F8FAFC', '#1E293B', 0.8);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight('#FFFBEB', 2.2);
-    keyLight.position.set(-3.2, 4.8, 5.4);
+    // Key Light cálida desde arriba-frente-izquierda
+    const keyLight = new THREE.DirectionalLight('#FFF6E8', 2.12);
+    keyLight.position.set(-3.4, 5.0, 5.6);
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#7DD3FC', 1.6);
-    rimLight.position.set(3.6, 3.4, -4.4);
+    // Fill Light fría/neutra suave desde el lado opuesto
+    const fillLight = new THREE.DirectionalLight('#DBEAFE', 0.92);
+    fillLight.position.set(3.8, 1.4, 4.4);
+    scene.add(fillLight);
+
+    // Rim Light trasera marcada para recortar el sheen del vinilo
+    const rimLight = new THREE.DirectionalLight('#7DD3FC', 1.65);
+    rimLight.position.set(3.6, 3.8, -4.8);
     scene.add(rimLight);
 
-    const backRimLight = new THREE.DirectionalLight('#E0F2FE', 0.6);
+    const backRimLight = new THREE.DirectionalLight('#E0E7FF', 0.72);
     backRimLight.position.set(-3.4, 2.8, -4.6);
     scene.add(backRimLight);
-
-    const fillLight = new THREE.DirectionalLight('#C4B5FD', 0.85);
-    fillLight.position.set(2.4, -2.0, 3.6);
-    scene.add(fillLight);
 
     const pivotGroup = new THREE.Group();
     scene.add(pivotGroup);
 
     const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 40);
-    camera.position.set(0, 0.18, isTeam ? 6.65 : 6.25);
-    camera.lookAt(0, 0.1, 0);
+    camera.position.set(0, 0.08, isTeam ? 6.45 : 5.85);
+    camera.lookAt(0, 0.04, 0);
 
     const sharedHitGeo = new THREE.SphereGeometry(1.0, 8, 6);
 
@@ -208,7 +216,6 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
         runtime.userQuat.premultiply(TEMP_QUAT_X);
         runtime.userQuat.normalize();
 
-        // Velocidad suavizada para inercia al soltar
         runtime.velYaw = THREE.MathUtils.lerp(runtime.velYaw, dYaw * 55, 0.45);
         runtime.velPitch = THREE.MathUtils.lerp(runtime.velPitch, dPitch * 55, 0.45);
         return;
@@ -279,7 +286,6 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
       const dt = Math.min(runtime.clock.getDelta(), 0.05);
       const elapsed = runtime.clock.elapsedTime;
 
-      // Actualizar inercia y retorno elástico suave al frente
       if (!runtime.isDragging) {
         if (runtime.coastTimer > 0) {
           runtime.coastTimer = Math.max(0, runtime.coastTimer - dt);
@@ -295,7 +301,6 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
             runtime.userQuat.normalize();
           }
         } else {
-          // Retorno elástico suave hacia la orientación frontal
           const angleToFront = runtime.userQuat.angleTo(IDENTITY_QUAT);
           if (angleToFront > 0.0015) {
             const returnAlpha = 1 - Math.exp(-5.4 * dt);
@@ -340,6 +345,9 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
 
       for (const character of runtime.characters.values()) {
         runtime.pivotGroup.remove(character.root);
+        if (character.contactShadowGroup) {
+          runtime.scene.remove(character.contactShadowGroup);
+        }
         character.dispose();
       }
       runtime.characters.clear();
@@ -355,49 +363,56 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sincronizar tamaño de canvas, cámara, iluminación por tema y personajes 3D
   useEffect(() => {
     const runtime = runtimeRef.current;
     if (!runtime || runtime.disposed) return;
 
     const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
-    runtime.renderer.setPixelRatio(dpr);
-    runtime.renderer.setSize(width, height, false);
+    const targetW = Math.round(width * dpr);
+    const targetH = Math.round(height * dpr);
+    if (
+      runtime.renderer.domElement.width !== targetW ||
+      runtime.renderer.domElement.height !== targetH
+    ) {
+      runtime.renderer.setPixelRatio(dpr);
+      runtime.renderer.setSize(width, height, false);
+    }
     runtime.camera.aspect = width / height;
-    runtime.camera.position.set(0, 0.18, isTeam ? 6.65 : 6.25);
-    runtime.camera.lookAt(0, 0.1, 0);
+    runtime.camera.position.set(0, 0.08, isTeam ? 6.45 : 5.85);
+    runtime.camera.lookAt(0, 0.04, 0);
     runtime.camera.updateProjectionMatrix();
 
     const visibleBots = isTeam ? bots.slice(0, 2) : bots.slice(0, 1);
     const hasDarkBot = visibleBots.some((b) => isDarkColor(b.status.color));
+    const shadowBaseOpacity = theme === 'light' ? 0.17 : 0.22;
 
     if (theme === 'light') {
       runtime.hemiLight.color.set('#FFFFFF');
       runtime.hemiLight.groundColor.set('#CBD5E1');
-      runtime.hemiLight.intensity = 1.05;
-      runtime.keyLight.color.set('#FFFDF9');
-      runtime.keyLight.intensity = 1.95;
-      runtime.rimLight.color.set('#93C5FD');
-      runtime.rimLight.intensity = hasDarkBot ? 1.55 : 0.95;
+      runtime.hemiLight.intensity = 1.06;
+      runtime.keyLight.color.set('#FFFDF7');
+      runtime.keyLight.intensity = 1.88;
+      runtime.fillLight.color.set('#E0F2FE');
+      runtime.fillLight.intensity = 0.95;
+      runtime.rimLight.color.set(hasDarkBot ? '#60A5FA' : '#93C5FD');
+      runtime.rimLight.intensity = hasDarkBot ? 1.85 : 1.05;
       runtime.backRimLight.color.set('#E2E8F0');
-      runtime.backRimLight.intensity = hasDarkBot ? 0.95 : 0.55;
-      runtime.fillLight.color.set('#E2E8F0');
-      runtime.fillLight.intensity = 0.85;
+      runtime.backRimLight.intensity = hasDarkBot ? 1.15 : 0.65;
       runtime.scene.environmentIntensity = hasDarkBot ? 0.82 : 0.62;
       runtime.renderer.toneMappingExposure = 1.05;
     } else {
       runtime.hemiLight.color.set('#F8FAFC');
       runtime.hemiLight.groundColor.set('#1E293B');
-      runtime.hemiLight.intensity = 0.82;
-      runtime.keyLight.color.set('#FFFBEB');
-      runtime.keyLight.intensity = 2.2;
+      runtime.hemiLight.intensity = 0.8;
+      runtime.keyLight.color.set('#FFF6E8');
+      runtime.keyLight.intensity = 2.15;
+      runtime.fillLight.color.set('#DBEAFE');
+      runtime.fillLight.intensity = 0.92;
       runtime.rimLight.color.set(hasDarkBot ? '#E0F2FE' : '#7DD3FC');
-      runtime.rimLight.intensity = hasDarkBot ? 2.85 : 1.6;
-      runtime.backRimLight.color.set('#E0F2FE');
-      runtime.backRimLight.intensity = hasDarkBot ? 1.85 : 0.6;
-      runtime.fillLight.color.set('#C4B5FD');
-      runtime.fillLight.intensity = 0.85;
-      runtime.scene.environmentIntensity = hasDarkBot ? 0.96 : 0.72;
+      runtime.rimLight.intensity = hasDarkBot ? 2.9 : 1.65;
+      runtime.backRimLight.color.set('#E0E7FF');
+      runtime.backRimLight.intensity = hasDarkBot ? 1.85 : 0.72;
+      runtime.scene.environmentIntensity = hasDarkBot ? 0.94 : 0.68;
       runtime.renderer.toneMappingExposure = 1.12;
     }
 
@@ -415,20 +430,29 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
             }
           : rawBot;
 
-      const sig = characterSignature(effectiveBot);
+      const sig = characterSignature(effectiveBot, showContactShadow);
       activeKeys.add(sig);
 
-      const xPos = visibleBots.length >= 2 ? (idx === 0 ? -1.26 : 1.26) : 0;
+      const xPos = visibleBots.length >= 2 ? (idx === 0 ? -1.24 : 1.24) : 0;
 
       let character = runtime.characters.get(sig);
       if (!character) {
-        character = new BotCharacter3D(effectiveBot, runtime.sharedHitGeo);
+        character = new BotCharacter3D(effectiveBot, runtime.sharedHitGeo, {
+          showContactShadow,
+          mountShadowInsideRoot: false,
+          shadowBaseOpacity,
+        });
         character.targetPosition.set(xPos, 0, 0);
         character.root.position.set(xPos, 0, 0);
         runtime.pivotGroup.add(character.root);
+        if (character.contactShadowGroup) {
+          character.contactShadowGroup.position.x = xPos;
+          runtime.scene.add(character.contactShadowGroup);
+        }
         runtime.characters.set(sig, character);
       } else {
         character.syncInfo(effectiveBot);
+        character.setShadowBaseOpacity(shadowBaseOpacity);
         character.targetPosition.set(xPos, 0, 0);
       }
     });
@@ -436,13 +460,24 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
     for (const [sig, character] of runtime.characters.entries()) {
       if (!activeKeys.has(sig)) {
         runtime.pivotGroup.remove(character.root);
+        if (character.contactShadowGroup) {
+          runtime.scene.remove(character.contactShadowGroup);
+        }
         character.dispose();
         runtime.characters.delete(sig);
       }
     }
-  }, [bots, isTeam, isBusy, theme, width, height]);
 
-  // Sincronizar estado de baile y orientación hacia el chat sin recrear el canvas
+    // Renderizar primer frame sincrónicamente tras montar/actualizar para evitar parpadeo de 16ms
+    for (const character of runtime.characters.values()) {
+      character.update(0.016, runtime.clock.elapsedTime, null, runtime.isHovered, false, false, {
+        isDancing: runtime.isDancing,
+        lookTowardSide: runtime.lookTowardSide,
+      });
+    }
+    runtime.renderer.render(runtime.scene, runtime.camera);
+  }, [bots, isTeam, isBusy, theme, showContactShadow, width, height]);
+
   useEffect(() => {
     const runtime = runtimeRef.current;
     if (!runtime || runtime.disposed) return;
@@ -450,7 +485,6 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
     runtime.lookTowardSide = lookTowardSide;
   }, [isDancing, lookTowardSide]);
 
-  // Disparar reacciones vivas al enviar mensaje o terminar de responder
   useEffect(() => {
     if (!reactionSignal) return;
     const runtime = runtimeRef.current;

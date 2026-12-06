@@ -3,6 +3,7 @@ import { isDarkColor } from '../utils/colorContrast';
 
 export interface BotMaterialPalette {
   primaryVinyl: THREE.MeshPhysicalMaterial;
+  softAccentVinyl: THREE.MeshPhysicalMaterial;
   secondaryVinyl: THREE.MeshPhysicalMaterial;
   satinMetal: THREE.MeshStandardMaterial;
   accentMetal: THREE.MeshStandardMaterial;
@@ -11,71 +12,111 @@ export interface BotMaterialPalette {
   emissiveCore: THREE.MeshStandardMaterial;
   eyeDark: THREE.MeshPhysicalMaterial;
   eyeHighlight: THREE.MeshBasicMaterial;
-  pedestalHalo: THREE.MeshBasicMaterial;
-  pedestalDisc: THREE.MeshStandardMaterial;
+  blushVinyl: THREE.MeshPhysicalMaterial;
 }
 
 /**
- * Applies vinyl color with automatic rim-catching sheen/clearcoat boost for very dark/black bots
- * so their silhouette always separates cleanly from #0B0D12.
+ * Derives a subtle warmer/lighter Designer Toy vinyl companion shade (for bellies, inner rims,
+ * and two-tone sculpting) that harmonizes with any primary hex, including pure black (#000000).
+ */
+export function deriveSoftAccentHex(primaryHex: string): string {
+  if (isDarkColor(primaryHex)) {
+    return '#334155';
+  }
+  const base = new THREE.Color(primaryHex);
+  const hsl = { h: 0, s: 0, l: 0 };
+  base.getHSL(hsl);
+  // If already very light (like porcelain #E2E8F0), shift gently toward warm cream-sky
+  if (hsl.l > 0.8) {
+    return `#${base.clone().lerp(new THREE.Color('#FFFBEB'), 0.55).getHexString()}`;
+  }
+  const lifted = base.clone();
+  lifted.setHSL(
+    (hsl.h + 0.015) % 1,
+    THREE.MathUtils.clamp(hsl.s * 0.78, 0.12, 0.82),
+    THREE.MathUtils.clamp(hsl.l + 0.22, 0.32, 0.88)
+  );
+  lifted.lerp(new THREE.Color('#FFF8ED'), 0.34);
+  return `#${lifted.getHexString()}`;
+}
+
+/**
+ * Applies calibrated Pop Mart studio matte vinyl properties with velvety sheen on curved edges,
+ * plus automatic obsidian rim-catching lift for very dark/black Kubos (e.g. Joseluis #000000).
  */
 export function applyVinylColor(
   material: THREE.MeshPhysicalMaterial,
   colorHex: string,
-  options: { roughness?: number; clearcoat?: number; sheenBoost?: number } = {}
+  options: {
+    roughness?: number;
+    clearcoat?: number;
+    sheen?: number;
+    sheenBoost?: number;
+  } = {}
 ): void {
   const baseColor = new THREE.Color(colorHex);
   const dark = isDarkColor(colorHex);
 
   if (dark) {
-    // Preserve deep obsidian/black look while lifting pure #000 slightly so PBR rim light catches edges
-    const displayColor = baseColor.clone().lerp(new THREE.Color('#1B2333'), 0.26);
+    // Lift pure #000 slightly into deep studio obsidian so 3-point PBR lights sculpt volume
+    const displayColor = baseColor.clone().lerp(new THREE.Color('#192132'), 0.28);
     material.color.copy(displayColor);
-    material.roughness = Math.min(options.roughness ?? 0.56, 0.56);
-    material.sheen = 0.95;
-    material.sheenRoughness = 0.36;
+    material.roughness = options.roughness ?? 0.44;
+    material.metalness = 0.02;
+    material.sheen = Math.max(options.sheen ?? 0.56, 0.52);
+    material.sheenRoughness = 0.38;
     material.sheenColor.set('#CBD5E1');
-    material.clearcoat = Math.max(options.clearcoat ?? 0.26, 0.26);
-    material.clearcoatRoughness = 0.32;
-    material.envMapIntensity = 0.95;
+    material.clearcoat = Math.max(options.clearcoat ?? 0.18, 0.16);
+    material.clearcoatRoughness = 0.38;
+    material.envMapIntensity = 0.96;
   } else {
-    const sheenColor = baseColor.clone().lerp(new THREE.Color('#FFFFFF'), options.sheenBoost ?? 0.58);
+    const sheenColor = baseColor
+      .clone()
+      .lerp(new THREE.Color('#FFFDF7'), options.sheenBoost ?? 0.62);
     material.color.copy(baseColor);
-    material.roughness = options.roughness ?? 0.65;
-    material.sheen = 0.6;
-    material.sheenRoughness = 0.5;
+    material.roughness = options.roughness ?? 0.46;
+    material.metalness = 0.02;
+    material.sheen = options.sheen ?? 0.35;
+    material.sheenRoughness = 0.48;
     material.sheenColor.copy(sheenColor);
-    material.clearcoat = options.clearcoat ?? 0.08;
-    material.clearcoatRoughness = 0.42;
-    material.envMapIntensity = 0.55;
+    material.clearcoat = options.clearcoat ?? 0.12;
+    material.clearcoatRoughness = 0.45;
+    material.envMapIntensity = 0.68;
   }
   material.needsUpdate = true;
 }
 
 /**
- * Soft-touch vinyl / matte clay material used on Designer Toy bodies.
+ * Studio matte soft-touch vinyl material used on Designer Toy bodies (roughness 0.42–0.52,
+ * clearcoat 0.12, sheen 0.35).
  */
 export function createVinylMaterial(
   colorHex: string,
-  options: { roughness?: number; clearcoat?: number; sheenBoost?: number } = {}
+  options: {
+    roughness?: number;
+    clearcoat?: number;
+    sheen?: number;
+    sheenBoost?: number;
+  } = {}
 ): THREE.MeshPhysicalMaterial {
   const material = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(colorHex),
-    roughness: options.roughness ?? 0.65,
+    roughness: options.roughness ?? 0.46,
     metalness: 0.02,
-    sheen: 0.6,
-    sheenRoughness: 0.5,
-    sheenColor: new THREE.Color('#FFFFFF'),
-    clearcoat: options.clearcoat ?? 0.08,
-    clearcoatRoughness: 0.42,
-    envMapIntensity: 0.55,
+    sheen: options.sheen ?? 0.35,
+    sheenRoughness: 0.48,
+    sheenColor: new THREE.Color('#FFFDF7'),
+    clearcoat: options.clearcoat ?? 0.12,
+    clearcoatRoughness: 0.45,
+    envMapIntensity: 0.68,
   });
   applyVinylColor(material, colorHex, options);
   return material;
 }
 
 /**
- * Brushed / satin anodized metal for glasses frames, antennas, rims, and headphones.
+ * Brushed / satin anodized metal for antennas, rings, headphones, frames, and badges
+ * (metalness 0.65–0.80, roughness 0.25–0.32).
  */
 export function createSatinMetalMaterial(
   colorHex: string,
@@ -83,14 +124,14 @@ export function createSatinMetalMaterial(
 ): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
     color: new THREE.Color(colorHex),
-    metalness: options.metalness ?? 0.75,
-    roughness: options.roughness ?? 0.25,
-    envMapIntensity: 1.25,
+    metalness: options.metalness ?? 0.72,
+    roughness: options.roughness ?? 0.28,
+    envMapIntensity: 1.28,
   });
 }
 
 /**
- * Translucent / frosted studio glass for lenses, scanner monocle, and holographic slates.
+ * Translucent / studio optical glass for spectacle lenses, monocles, and accent crystals.
  */
 export function createGlassMaterial(
   tintHex: string,
@@ -99,30 +140,31 @@ export function createGlassMaterial(
   return new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(tintHex),
     transparent: true,
-    opacity: options.opacity ?? 0.72,
-    transmission: options.transmission ?? 0.42,
-    roughness: options.roughness ?? 0.14,
-    metalness: 0.05,
-    ior: 1.48,
+    opacity: options.opacity ?? 0.68,
+    transmission: options.transmission ?? 0.45,
+    roughness: options.roughness ?? 0.08,
+    metalness: 0.04,
+    ior: 1.5,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
-    envMapIntensity: 1.35,
+    clearcoatRoughness: 0.06,
+    envMapIntensity: 1.4,
     depthWrite: false,
   });
 }
 
 /**
- * Glossy curved dark crystal visor (e.g. Asistente Personal front faceplate).
+ * Glossy curved dark resin/crystal visor (roughness 0.08, clearcoat 1.0).
  */
 export function createDarkVisorMaterial(): THREE.MeshPhysicalMaterial {
   return new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#070B14'),
-    roughness: 0.12,
-    metalness: 0.15,
+    color: new THREE.Color('#060913'),
+    roughness: 0.08,
+    metalness: 0.12,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-    reflectivity: 0.95,
-    envMapIntensity: 1.45,
+    clearcoatRoughness: 0.05,
+    ior: 1.52,
+    reflectivity: 0.96,
+    envMapIntensity: 1.48,
   });
 }
 
@@ -131,73 +173,90 @@ export function createDarkVisorMaterial(): THREE.MeshPhysicalMaterial {
  */
 export function createEmissiveCoreMaterial(
   colorHex: string,
-  initialIntensity = 0.65
+  initialIntensity = 0.68
 ): THREE.MeshStandardMaterial {
   const c = new THREE.Color(colorHex);
   return new THREE.MeshStandardMaterial({
     color: c.clone().lerp(new THREE.Color('#FFFFFF'), 0.35),
     emissive: c,
     emissiveIntensity: initialIntensity,
-    roughness: 0.22,
-    metalness: 0.1,
+    roughness: 0.2,
+    metalness: 0.08,
   });
 }
 
 export function createPaletteForRecipe(config: {
   primaryColor: string;
+  softAccentColor?: string;
   secondaryColor: string;
   metalColor: string;
   accentMetalColor: string;
   glassTint: string;
   emissiveColor: string;
+  isPorcelain?: boolean;
 }): BotMaterialPalette {
-  const primaryVinyl = createVinylMaterial(config.primaryColor);
+  const primaryVinyl = createVinylMaterial(config.primaryColor, {
+    roughness: config.isPorcelain ? 0.38 : 0.46,
+    clearcoat: config.isPorcelain ? 0.24 : 0.12,
+    sheen: 0.35,
+  });
+
+  const softHex = config.softAccentColor ?? deriveSoftAccentHex(config.primaryColor);
+  const softAccentVinyl = createVinylMaterial(softHex, {
+    roughness: 0.48,
+    clearcoat: 0.1,
+    sheen: 0.35,
+    sheenBoost: 0.5,
+  });
+
   const secondaryVinyl = createVinylMaterial(config.secondaryColor, {
-    roughness: 0.7,
-    clearcoat: 0.05,
-    sheenBoost: 0.42,
+    roughness: 0.5,
+    clearcoat: 0.1,
+    sheen: 0.34,
+    sheenBoost: 0.45,
   });
-  const satinMetal = createSatinMetalMaterial(config.metalColor);
+
+  const satinMetal = createSatinMetalMaterial(config.metalColor, {
+    metalness: 0.72,
+    roughness: 0.28,
+  });
+
   const accentMetal = createSatinMetalMaterial(config.accentMetalColor, {
-    metalness: 0.82,
-    roughness: 0.22,
+    metalness: 0.78,
+    roughness: 0.26,
   });
+
   const frostedGlass = createGlassMaterial(config.glassTint);
   const darkVisorGlass = createDarkVisorMaterial();
   const emissiveCore = createEmissiveCoreMaterial(config.emissiveColor, 0.7);
 
+  // High-gloss resin eye finish (roughness 0.08, clearcoat 1.0)
   const eyeDark = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#0B0F19'),
-    roughness: 0.18,
-    metalness: 0.05,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.1,
-    envMapIntensity: 1.1,
+    color: new THREE.Color('#070A12'),
+    roughness: 0.08,
+    metalness: 0.02,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+    ior: 1.52,
+    reflectivity: 0.96,
+    envMapIntensity: 1.38,
   });
 
   const eyeHighlight = new THREE.MeshBasicMaterial({
     color: new THREE.Color('#FFFFFF'),
   });
 
-  const pedestalHalo = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(config.emissiveColor),
-    transparent: true,
-    opacity: 0.24,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
+  const blushVinyl = createVinylMaterial('#FB7185', {
+    roughness: 0.52,
+    clearcoat: 0.08,
+    sheen: 0.3,
   });
-
-  const pedestalDisc = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#131926'),
-    roughness: 0.55,
-    metalness: 0.35,
-    transparent: true,
-    opacity: 0.52,
-  });
+  blushVinyl.emissive = new THREE.Color('#F43F5E');
+  blushVinyl.emissiveIntensity = 0.22;
 
   return {
     primaryVinyl,
+    softAccentVinyl,
     secondaryVinyl,
     satinMetal,
     accentMetal,
@@ -206,9 +265,28 @@ export function createPaletteForRecipe(config: {
     emissiveCore,
     eyeDark,
     eyeHighlight,
-    pedestalHalo,
-    pedestalDisc,
+    blushVinyl,
   };
+}
+
+/**
+ * Live-updates vinyl & accent materials in-place at 60 FPS when dragging the color picker.
+ */
+export function syncPaletteDynamicColor(
+  palette: BotMaterialPalette,
+  nextPrimaryHex: string,
+  isPorcelain = false
+): void {
+  applyVinylColor(palette.primaryVinyl, nextPrimaryHex, {
+    roughness: isPorcelain ? 0.38 : 0.46,
+    clearcoat: isPorcelain ? 0.24 : 0.12,
+    sheen: 0.35,
+  });
+  applyVinylColor(palette.softAccentVinyl, deriveSoftAccentHex(nextPrimaryHex), {
+    roughness: 0.48,
+    clearcoat: 0.1,
+    sheen: 0.35,
+  });
 }
 
 export function disposeMaterialPalette(palette: BotMaterialPalette): void {

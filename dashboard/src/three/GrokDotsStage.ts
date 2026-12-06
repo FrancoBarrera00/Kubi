@@ -110,6 +110,7 @@ export class GrokDotsStage {
   private transfers = new Map<string, ActiveTransferVisual>();
   private callbacks: StageCallbacks;
   private layoutMode: StageLayoutMode;
+  private currentTheme: ThemeMode;
   private selectedSlug: string | null = null;
   private hoveredSlug: string | null = null;
   private rafId = 0;
@@ -123,6 +124,7 @@ export class GrokDotsStage {
     this.layoutMode = callbacks.layoutMode ?? 'swarm';
 
     const initialTheme: ThemeMode = callbacks.theme ?? 'dark';
+    this.currentTheme = initialTheme;
     const bgHex = initialTheme === 'light' ? '#F1F5F9' : '#0B0D13';
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(bgHex);
@@ -144,10 +146,9 @@ export class GrokDotsStage {
     const clampedDpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 1.5);
     this.renderer.setPixelRatio(clampedDpr);
     this.renderer.setSize(width, height);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = false;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = initialTheme === 'light' ? 1.02 : 1.06;
+    this.renderer.toneMappingExposure = initialTheme === 'light' ? 1.03 : 1.08;
     container.appendChild(this.renderer.domElement);
 
     // Estudio fotográfico PBR (RoomEnvironment + 3 luces + suelo mate)
@@ -225,11 +226,16 @@ export class GrokDotsStage {
   }
 
   public setTheme(theme: ThemeMode): void {
+    this.currentTheme = theme;
     const bgHex = theme === 'light' ? '#F1F5F9' : '#0B0D13';
     this.scene.background = new THREE.Color(bgHex);
     this.scene.fog = new THREE.Fog(bgHex, 18, 40);
-    this.renderer.toneMappingExposure = theme === 'light' ? 1.02 : 1.06;
+    this.renderer.toneMappingExposure = theme === 'light' ? 1.03 : 1.08;
     this.studioRig.setTheme(theme);
+    const shadowOpacity = theme === 'light' ? 0.17 : 0.22;
+    for (const char of this.bots.values()) {
+      char.setShadowBaseOpacity(shadowOpacity);
+    }
   }
 
   public syncBots(botList: BotInfo[]): void {
@@ -243,12 +249,16 @@ export class GrokDotsStage {
       }
     }
 
+    const shadowOpacity = this.currentTheme === 'light' ? 0.17 : 0.22;
     for (const info of botList) {
       const existing = this.bots.get(info.slug);
       if (existing) {
         existing.syncInfo(info);
       } else {
-        const created = new BotCharacter3D(info, this.sharedHitGeo);
+        const created = new BotCharacter3D(info, this.sharedHitGeo, {
+          showContactShadow: true,
+          shadowBaseOpacity: shadowOpacity,
+        });
         this.bots.set(info.slug, created);
         this.scene.add(created.root);
       }
@@ -390,7 +400,7 @@ export class GrokDotsStage {
       });
 
       const lowestY = Math.min(...chars.map((c) => c.targetPosition.y));
-      this.studioRig.floorMesh.position.y = lowestY - 1.12;
+      this.studioRig.floorMesh.position.y = lowestY - 0.96;
 
       const halfSpanX = count === 1 ? 1.72 : spacingX * 0.5 + 1.55;
       const halfSpanY = count === 1 ? 2.05 : 2.35;
@@ -525,9 +535,9 @@ export class GrokDotsStage {
 
       char.update(dt, elapsed, pointerTarget, isHovered, isSelected);
 
-      // Etiqueta debajo del disco/pedestal
+      // Etiqueta limpia debajo de la sombra de contacto suave
       proj.copy(char.root.position);
-      proj.y -= 1.15;
+      proj.y -= 1.04;
       proj.project(this.camera);
       const labelX = (proj.x * 0.5 + 0.5) * width;
       const labelY = (-proj.y * 0.5 + 0.5) * height;

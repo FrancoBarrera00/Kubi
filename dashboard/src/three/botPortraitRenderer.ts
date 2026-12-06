@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { isDarkColor } from '../utils/colorContrast';
 import { createPaletteForRecipe, disposeMaterialPalette } from './botMaterials';
 import { buildToyAccessory, buildToyBody, buildToyFace } from './botParts';
 import {
@@ -17,6 +18,8 @@ interface PortraitStudio {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   mountGroup: THREE.Group;
+  rimLight: THREE.DirectionalLight;
+  backRimLight: THREE.DirectionalLight;
 }
 
 let sharedStudio: PortraitStudio | null = null;
@@ -41,7 +44,7 @@ function getOrCreateStudio(): PortraitStudio | null {
     renderer.setSize(256, 256, false);
     renderer.setClearColor(0x000000, 0);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.14;
+    renderer.toneMappingExposure = 1.12;
 
     const scene = new THREE.Scene();
 
@@ -50,33 +53,37 @@ function getOrCreateStudio(): PortraitStudio | null {
     const roomEnv = new RoomEnvironment();
     const envTarget = pmrem.fromScene(roomEnv, 0.045);
     scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.72;
+    scene.environmentIntensity = 0.68;
     roomEnv.dispose();
     pmrem.dispose();
 
-    const hemi = new THREE.HemisphereLight('#F8FAFC', '#1E293B', 0.85);
+    const hemi = new THREE.HemisphereLight('#F8FAFC', '#1E293B', 0.82);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight('#FFFBEB', 2.25);
-    keyLight.position.set(-2.8, 3.8, 4.6);
+    const keyLight = new THREE.DirectionalLight('#FFF6E8', 2.15);
+    keyLight.position.set(-3.0, 4.2, 4.8);
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#7DD3FC', 1.55);
-    rimLight.position.set(3.2, 2.8, -3.6);
-    scene.add(rimLight);
-
-    const fillLight = new THREE.DirectionalLight('#C4B5FD', 0.85);
-    fillLight.position.set(2.4, -1.6, 3.2);
+    const fillLight = new THREE.DirectionalLight('#DBEAFE', 0.92);
+    fillLight.position.set(3.2, 1.0, 3.8);
     scene.add(fillLight);
 
-    const camera = new THREE.PerspectiveCamera(29, 1, 0.1, 20);
-    camera.position.set(0.24, 0.2, 3.32);
-    camera.lookAt(0, 0.14, 0);
+    const rimLight = new THREE.DirectionalLight('#7DD3FC', 1.65);
+    rimLight.position.set(3.2, 3.2, -4.0);
+    scene.add(rimLight);
+
+    const backRimLight = new THREE.DirectionalLight('#E0E7FF', 0.75);
+    backRimLight.position.set(-3.0, 2.4, -3.8);
+    scene.add(backRimLight);
+
+    const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 20);
+    camera.position.set(0.22, 0.16, 3.25);
+    camera.lookAt(0, 0.08, 0);
 
     const mountGroup = new THREE.Group();
     scene.add(mountGroup);
 
-    sharedStudio = { renderer, scene, camera, mountGroup };
+    sharedStudio = { renderer, scene, camera, mountGroup, rimLight, backRimLight };
     return sharedStudio;
   } catch {
     webglUnavailable = true;
@@ -91,10 +98,12 @@ export function buildPortraitSignature(
 ): { key: string; recipe: BotToyRecipe } {
   const recipe = resolveBotRecipe(slug || 'bot', colorHex, overrides);
   const key = [
+    'v3',
     recipe.bodyType,
     recipe.faceStyle,
     recipe.headAccessory,
     recipe.primaryColor,
+    recipe.softAccentColor,
     recipe.secondaryColor,
     recipe.metalColor,
     recipe.emissiveColor,
@@ -122,28 +131,29 @@ export function renderBotPortraitDataUrl(
   const studio = getOrCreateStudio();
   if (!studio) return null;
 
+  const dark = isDarkColor(recipe.primaryColor);
+  studio.rimLight.intensity = dark ? 2.85 : 1.65;
+  studio.backRimLight.intensity = dark ? 1.65 : 0.75;
+  studio.scene.environmentIntensity = dark ? 0.9 : 0.68;
+
   const palette = createPaletteForRecipe({
     primaryColor: recipe.primaryColor,
+    softAccentColor: recipe.softAccentColor,
     secondaryColor: recipe.secondaryColor,
     metalColor: recipe.metalColor,
     accentMetalColor: recipe.accentMetalColor,
     glassTint: recipe.glassTint,
     emissiveColor: recipe.emissiveColor,
+    isPorcelain: recipe.bodyType === 'androidChubby',
   });
 
   const rig = new THREE.Group();
   const body = buildToyBody(recipe.bodyType, palette);
-  const face = buildToyFace(recipe.faceStyle, palette, body.faceY, body.faceZ);
-  const acc = buildToyAccessory(
-    recipe.headAccessory,
-    palette,
-    body.headTopY,
-    body.faceZ
-  );
+  const face = buildToyFace(recipe.faceStyle, palette, body.anchors);
+  const acc = buildToyAccessory(recipe.headAccessory, palette, body.anchors);
 
   rig.add(body.group, face.group, acc.group);
-  // Ángulo de retrato 3/4 expresivo para lucir silueta, gafas/visor y accesorio superior
-  rig.rotation.set(0.03, -0.14, 0.015);
+  rig.rotation.set(0.03, -0.15, 0.012);
   rig.position.set(0, -0.02, 0);
 
   studio.mountGroup.add(rig);
@@ -163,16 +173,20 @@ export function renderBotPortraitDataUrl(
     dataUrl = null;
   } finally {
     studio.mountGroup.remove(rig);
+    const geos = new Set<THREE.BufferGeometry>();
+    const mats = new Set<THREE.Material>();
     rig.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
+        if (obj.geometry) geos.add(obj.geometry);
         if (Array.isArray(obj.material)) {
-          obj.material.forEach((m) => m.dispose());
+          obj.material.forEach((m) => mats.add(m));
         } else if (obj.material) {
-          obj.material.dispose();
+          mats.add(obj.material);
         }
       }
     });
+    geos.forEach((g) => g.dispose());
+    mats.forEach((m) => m.dispose());
     disposeMaterialPalette(palette);
   }
 

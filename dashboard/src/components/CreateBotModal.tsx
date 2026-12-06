@@ -1,20 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Sparkles, X, Loader2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Sparkles, X, Loader2, Palette, UserRound, Rotate3d } from 'lucide-react';
 import type {
   BotInfo,
   ToyBodyType,
   ToyFaceStyle,
   ToyHeadAccessory,
 } from '../types';
-import { getReadableAccentColor } from '../utils/colorContrast';
+import { getReadableAccentColor, type ThemeMode } from '../utils/colorContrast';
 import { HeaderBotStage3D } from './HeaderBotStage3D';
 
 interface CreateBotModalProps {
   /** Si se pasa, el modal funciona en modo edición (PUT /api/bots/:slug) */
   initial?: BotInfo | null;
+  theme?: ThemeMode;
   onCreated: (bot: BotInfo) => void;
   onClose: () => void;
 }
+
+type StudioTab = 'identity' | 'appearance';
 
 const VIBRANT_COLORS = [
   { hex: '#06B6D4', name: 'Turquesa' },
@@ -64,8 +67,22 @@ const ACCESSORY_OPTIONS: Array<{ value: '' | ToyHeadAccessory; label: string }> 
   { value: 'articulatedTab', label: 'Pestaña Articulada' },
 ];
 
-export function CreateBotModal({ initial, onCreated, onClose }: CreateBotModalProps) {
+function summarizeShortRole(rawRole: string): string {
+  const clean = rawRole.replace(/\s+/g, ' ').trim();
+  if (!clean) return 'Especialista personal';
+  const firstSegment = clean.split(/[\n.·•,;]/)[0]?.trim() || clean;
+  if (firstSegment.length <= 42) return firstSegment;
+  return `${firstSegment.slice(0, 40).trimEnd()}…`;
+}
+
+export function CreateBotModal({
+  initial,
+  theme = 'dark',
+  onCreated,
+  onClose,
+}: CreateBotModalProps) {
   const isEdit = Boolean(initial);
+  const [activeTab, setActiveTab] = useState<StudioTab>('identity');
   const [name, setName] = useState(initial?.name ?? '');
   const [role, setRole] = useState(initial ? initial.editableRole ?? initial.role : '');
   const [personality, setPersonality] = useState(
@@ -84,12 +101,17 @@ export function CreateBotModal({ initial, onCreated, onClose }: CreateBotModalPr
   const colorRafRef = useRef<number>(0);
 
   useEffect(() => {
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
     return () => {
+      window.removeEventListener('keydown', handleKeyDown);
       if (colorRafRef.current) {
         window.cancelAnimationFrame(colorRafRef.current);
       }
     };
-  }, []);
+  }, [onClose]);
 
   const handleColorInputChange = (nextHex: string) => {
     pendingColorRef.current = nextHex.toUpperCase();
@@ -105,6 +127,7 @@ export function CreateBotModal({ initial, onCreated, onClose }: CreateBotModalPr
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !role.trim()) {
+      setActiveTab('identity');
       setError('Completá el nombre y el rol principal del bot.');
       return;
     }
@@ -112,27 +135,39 @@ export function CreateBotModal({ initial, onCreated, onClose }: CreateBotModalPr
     setSubmitting(true);
     setError(null);
     try {
-      const res = await fetch(isEdit && initial ? `/api/bots/${encodeURIComponent(initial.slug)}` : '/api/bots', {
-        method: isEdit ? 'PUT' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: name.trim(),
-          role: role.trim(),
-          personality: personality.trim(),
-          color,
-          ...(bodyType ? { bodyType } : {}),
-          ...(faceStyle ? { faceStyle } : {}),
-          ...(headAccessory ? { headAccessory } : {}),
-        }),
-      });
+      const res = await fetch(
+        isEdit && initial ? `/api/bots/${encodeURIComponent(initial.slug)}` : '/api/bots',
+        {
+          method: isEdit ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: name.trim(),
+            role: role.trim(),
+            personality: personality.trim(),
+            color,
+            ...(bodyType ? { bodyType } : {}),
+            ...(faceStyle ? { faceStyle } : {}),
+            ...(headAccessory ? { headAccessory } : {}),
+          }),
+        }
+      );
       const data = (await res.json()) as { ok?: boolean; bot?: BotInfo; error?: string };
       if (!res.ok || !data.bot) {
-        throw new Error(data.error || (isEdit ? 'No se pudieron guardar los cambios.' : 'No se pudo crear el bot.'));
+        throw new Error(
+          data.error ||
+            (isEdit ? 'No se pudieron guardar los cambios.' : 'No se pudo crear el bot.')
+        );
       }
       onCreated(data.bot);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : isEdit ? 'Error guardando el bot.' : 'Error creando el bot.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : isEdit
+            ? 'Error guardando el bot.'
+            : 'Error creando el bot.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -145,12 +180,13 @@ export function CreateBotModal({ initial, onCreated, onClose }: CreateBotModalPr
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '') || 'nuevo-bot';
+        .replace(/^-|-$/g, '') ||
+      'nuevo-bot';
     return [
       {
         slug,
-        name: name.trim() || 'Nuevo Bot',
-        role: role.trim() || 'Especialista',
+        name: name.trim() || 'Tu nuevo Kubo',
+        role: role.trim() || 'Especialista personal',
         skills: [],
         memoria: '',
         avatarUrl: null,
@@ -170,165 +206,241 @@ export function CreateBotModal({ initial, onCreated, onClose }: CreateBotModalPr
         },
       },
     ];
-  }, [name, role, color, bodyType, faceStyle, headAccessory]);
+  }, [initial?.slug, initial?.status.floatingProp, name, role, color, bodyType, faceStyle, headAccessory]);
 
-  const submitAccent = useMemo(() => getReadableAccentColor(color), [color]);
+  const submitAccent = useMemo(() => getReadableAccentColor(color, theme), [color, theme]);
+  const shortRole = useMemo(() => summarizeShortRole(role), [role]);
+
+  const studioThemeStyle = useMemo<CSSProperties>(() => {
+    const { r, g, b } = submitAccent.rgb;
+    const { r: gr, g: gg, b: gb } = submitAccent.glowRgb ?? submitAccent.rgb;
+    return {
+      '--studio-accent': submitAccent.accent,
+      '--studio-accent-rgb': `${r}, ${g}, ${b}`,
+      '--studio-glow-rgb': `${gr}, ${gg}, ${gb}`,
+      '--studio-border': submitAccent.border,
+      '--studio-soft': submitAccent.soft,
+      '--studio-accent-text': submitAccent.textColor,
+    } as CSSProperties;
+  }, [submitAccent]);
+
+  const displayName = name.trim() || 'Tu nuevo Kubo';
 
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
-      <div className="modal-panel modal-panel-md" onClick={(e) => e.stopPropagation()}>
-        <header className="modal-header create-bot-modal-header">
-          <div className="modal-title-group">
-            <HeaderBotStage3D bots={previewBots} size={76} />
-            <div>
-              <h2>{isEdit ? `Editar a ${initial?.name ?? 'bot'}` : 'Crear Bot Nuevo'}</h2>
-              <p className="modal-subtitle">
-                {isEdit
-                  ? 'Vista previa en vivo · Actualiza AGENTS.md y su Designer Toy 3D'
-                  : 'Vista previa en vivo · Genera carpeta, AGENTS.md y Designer Toy 3D'}
-              </p>
-            </div>
-          </div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Cerrar">
-            <X size={18} />
-          </button>
-        </header>
-
-        <form className="modal-body" onSubmit={(e) => void handleSubmit(e)}>
-          <label className="field-group">
-            <span>Nombre del bot</span>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Ej. Sofía · Encuestadora Pro"
-              autoFocus
-              required
+      <div
+        className="modal-panel kubo-studio-modal"
+        style={studioThemeStyle}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Panel Izquierdo (40%) — Vitrina 3D en Vivo */}
+        <aside className="kubo-studio-showcase" aria-label="Vista previa 3D en vivo">
+          <div className="kubo-studio-showcase-glow" aria-hidden="true" />
+          <div className="kubo-studio-stage-wrap">
+            <HeaderBotStage3D
+              bots={previewBots}
+              size={188}
+              theme={theme}
+              showContactShadow
             />
-          </label>
-
-          <label className="field-group">
-            <span>Rol / Para qué sirve</span>
-            <textarea
-              rows={3}
-              value={role}
-              onChange={(e) => setRole(e.target.value)}
-              placeholder="Ej. Diseñar encuestas de satisfacción, redactar preguntas sin sesgo y analizar resultados en tablas claras"
-              required
-            />
-          </label>
-
-          <label className="field-group">
-            <span>Personalidad y Tono</span>
-            <input
-              type="text"
-              value={personality}
-              onChange={(e) => setPersonality(e.target.value)}
-              placeholder="Ej. Cercana, curiosa, español rioplatense claro"
-            />
-          </label>
-
-          <div className="field-group">
-            <span>Color principal (tiñe su Designer Toy 3D y su chat)</span>
-            <div className="color-picker-row">
-              {VIBRANT_COLORS.map((swatch) => (
-                <button
-                  key={swatch.hex}
-                  type="button"
-                  className={`color-swatch ${
-                    color.toUpperCase() === swatch.hex ? 'selected' : ''
-                  }`}
-                  style={{ background: swatch.hex }}
-                  onClick={() => setColor(swatch.hex)}
-                  title={swatch.name}
-                  aria-label={swatch.name}
-                />
-              ))}
-              <label className="custom-color-input" title="Elegir color libre">
-                <input
-                  type="color"
-                  value={color}
-                  onChange={(e) => handleColorInputChange(e.target.value)}
-                />
-                <span>{color}</span>
-              </label>
-            </div>
           </div>
-
-          <div className="visual-style-grid visual-style-grid-3">
-            <label className="field-group">
-              <span>Silueta 3D</span>
-              <select
-                value={bodyType}
-                onChange={(e) => setBodyType(e.target.value as '' | ToyBodyType)}
-              >
-                {BODY_OPTIONS.map((opt) => (
-                  <option key={opt.label} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="field-group">
-              <span>Estilo de Cara / Ojos</span>
-              <select
-                value={faceStyle}
-                onChange={(e) => setFaceStyle(e.target.value as '' | ToyFaceStyle)}
-              >
-                {FACE_OPTIONS.map((opt) => (
-                  <option key={opt.label} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="field-group">
-              <span>Accesorio 3D</span>
-              <select
-                value={headAccessory}
-                onChange={(e) => setHeadAccessory(e.target.value as '' | ToyHeadAccessory)}
-              >
-                {ACCESSORY_OPTIONS.map((opt) => (
-                  <option key={opt.label} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+          <div className="kubo-studio-showcase-meta">
+            <h3 className="kubo-studio-preview-name">{displayName}</h3>
+            <span className="kubo-studio-role-pill" title={role.trim() || 'Especialista personal'}>
+              {shortRole}
+            </span>
           </div>
+          <span className="kubo-studio-orbit-hint">
+            <Rotate3d size={12} />
+            <span>Arrastrá para girar</span>
+          </span>
+        </aside>
 
-          {error && <p className="form-error">{error}</p>}
+        {/* Panel Derecho (60%) — Configuración Limpia en 2 Pestañas */}
+        <section className="kubo-studio-config">
+          <header className="kubo-studio-header">
+            <h2>{isEdit ? `Editar a ${initial?.name ?? 'Kubo'}` : 'Nuevo Kubo'}</h2>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={onClose}
+              aria-label="Cerrar"
+            >
+              <X size={18} />
+            </button>
+          </header>
 
-          <div className="modal-actions-row">
-            <button type="button" className="inspect-btn" onClick={onClose}>
-              Cancelar
+          <div className="kubo-studio-tabs" role="tablist" aria-label="Secciones de configuración">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'identity'}
+              className={`kubo-studio-tab ${activeTab === 'identity' ? 'is-active' : ''}`}
+              onClick={() => setActiveTab('identity')}
+            >
+              <UserRound size={14} />
+              <span>Identidad</span>
             </button>
             <button
-              type="submit"
-              className="primary-btn create-submit-btn"
-              style={{
-                background: submitAccent.accent,
-                color: submitAccent.textColor,
-                border: `1px solid ${submitAccent.surfaceBorder}`,
-              }}
-              disabled={submitting}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'appearance'}
+              className={`kubo-studio-tab ${activeTab === 'appearance' ? 'is-active' : ''}`}
+              onClick={() => setActiveTab('appearance')}
             >
-              {submitting ? (
+              <Palette size={14} />
+              <span>Apariencia 3D</span>
+            </button>
+          </div>
+
+          <form className="kubo-studio-form" onSubmit={(e) => void handleSubmit(e)} noValidate>
+            <div className="kubo-studio-form-body">
+              {activeTab === 'identity' ? (
                 <>
-                  <Loader2 size={14} className="spin" />
-                  <span>{isEdit ? 'Guardando...' : 'Creando...'}</span>
+                  <label className="field-group kubo-studio-field">
+                    <span>Nombre del bot</span>
+                    <input
+                      type="text"
+                      value={name}
+                      onChange={(e) => {
+                        setName(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      placeholder="Ej. Sofía · Encuestadora Pro"
+                      autoFocus
+                    />
+                  </label>
+
+                  <label className="field-group kubo-studio-field">
+                    <span>Rol / Para qué sirve</span>
+                    <textarea
+                      rows={4}
+                      value={role}
+                      onChange={(e) => {
+                        setRole(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      placeholder="Ej. Diseñar encuestas de satisfacción, redactar preguntas sin sesgo y analizar resultados en tablas claras"
+                    />
+                  </label>
+
+                  <label className="field-group kubo-studio-field">
+                    <span>Personalidad y Tono</span>
+                    <input
+                      type="text"
+                      value={personality}
+                      onChange={(e) => setPersonality(e.target.value)}
+                      placeholder="Ej. Cercana, curiosa, español rioplatense claro"
+                    />
+                  </label>
                 </>
               ) : (
                 <>
-                  <Sparkles size={14} />
-                  <span>{isEdit ? 'Guardar cambios' : 'Crear Bot 3D'}</span>
+                  <div className="field-group kubo-studio-field">
+                    <span>Color principal</span>
+                    <div className="color-picker-row kubo-studio-colors">
+                      {VIBRANT_COLORS.map((swatch) => (
+                        <button
+                          key={swatch.hex}
+                          type="button"
+                          className={`color-swatch ${
+                            color.toUpperCase() === swatch.hex ? 'selected' : ''
+                          }`}
+                          style={{ background: swatch.hex }}
+                          onClick={() => setColor(swatch.hex)}
+                          title={swatch.name}
+                          aria-label={swatch.name}
+                        />
+                      ))}
+                      <label className="custom-color-input" title="Elegir color personalizado">
+                        <input
+                          type="color"
+                          value={color}
+                          onChange={(e) => handleColorInputChange(e.target.value)}
+                        />
+                        <span>{color}</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="kubo-studio-select-stack">
+                    <label className="field-group kubo-studio-field">
+                      <span>Silueta 3D</span>
+                      <select
+                        value={bodyType}
+                        onChange={(e) => setBodyType(e.target.value as '' | ToyBodyType)}
+                      >
+                        {BODY_OPTIONS.map((opt) => (
+                          <option key={opt.label} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="field-group kubo-studio-field">
+                      <span>Estilo de Cara / Ojos</span>
+                      <select
+                        value={faceStyle}
+                        onChange={(e) => setFaceStyle(e.target.value as '' | ToyFaceStyle)}
+                      >
+                        {FACE_OPTIONS.map((opt) => (
+                          <option key={opt.label} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="field-group kubo-studio-field">
+                      <span>Accesorio 3D</span>
+                      <select
+                        value={headAccessory}
+                        onChange={(e) => setHeadAccessory(e.target.value as '' | ToyHeadAccessory)}
+                      >
+                        {ACCESSORY_OPTIONS.map((opt) => (
+                          <option key={opt.label} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
                 </>
               )}
-            </button>
-          </div>
-        </form>
+
+              {error && <p className="form-error">{error}</p>}
+            </div>
+
+            <footer className="kubo-studio-footer">
+              <button type="button" className="inspect-btn" onClick={onClose}>
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="primary-btn create-submit-btn"
+                style={{
+                  background: submitAccent.accent,
+                  color: submitAccent.textColor,
+                  border: `1px solid ${submitAccent.surfaceBorder}`,
+                }}
+                disabled={submitting}
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 size={14} className="spin" />
+                    <span>{isEdit ? 'Guardando...' : 'Creando...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles size={14} />
+                    <span>{isEdit ? 'Guardar cambios' : 'Crear Kubo'}</span>
+                  </>
+                )}
+              </button>
+            </footer>
+          </form>
+        </section>
       </div>
     </div>
   );

@@ -402,13 +402,7 @@ export function FloatingKuboCompanion({
               </div>
             )}
 
-            {/* Aura ambiental suave en la base del Kubo */}
-            <div
-              className={`kubo-companion-aura ${item.isBusy ? 'is-busy' : ''}`}
-              aria-hidden="true"
-            />
-
-            {/* Visor 3D individual (giro 360° en el cuerpo; Shift/Alt+arrastre mueve posición) */}
+            {/* Visor 3D individual limpio flotando sin disco ni sombra pesada */}
             <div
               className="kubo-companion-stage-wrap"
               onPointerDownCapture={(ev) => {
