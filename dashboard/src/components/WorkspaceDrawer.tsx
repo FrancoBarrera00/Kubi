@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   FolderOpen,
   Brain,
@@ -8,9 +8,9 @@ import {
   FileSpreadsheet,
   FileText,
   Save,
-  RotateCcw,
   Check,
   Loader2,
+  Pencil,
   X,
 } from 'lucide-react';
 import type { BotInfo, ReadyFile, TeamConfig } from '../types';
@@ -98,6 +98,101 @@ function formatShortDate(iso: string): string {
   });
 }
 
+type MemoryItem =
+  | { kind: 'checkbox'; checked: boolean; text: string }
+  | { kind: 'bullet'; text: string; muted?: boolean }
+  | { kind: 'paragraph'; text: string; muted?: boolean };
+
+interface MemorySection {
+  title: string;
+  items: MemoryItem[];
+}
+
+function parseMemorySections(markdown: string): MemorySection[] {
+  const rawLines = (markdown || '').replace(/\r\n/g, '\n').split('\n');
+  const sections: MemorySection[] = [];
+  let current: MemorySection | null = null;
+
+  const ensureSection = (title: string): MemorySection => {
+    const sec: MemorySection = { title: title.trim() || 'Notas generales', items: [] };
+    sections.push(sec);
+    current = sec;
+    return sec;
+  };
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    // Ignorar el título principal "# Memoria del Bot: ..."
+    if (/^#\s+/.test(trimmed)) {
+      continue;
+    }
+
+    // Encabezado de sección "## ..." o "### ..."
+    const headingMatch = trimmed.match(/^#{2,3}\s+(.+)$/);
+    if (headingMatch) {
+      ensureSection(headingMatch[1].replace(/\*\*/g, '').trim());
+      continue;
+    }
+
+    if (!current) {
+      ensureSection('Notas generales');
+    }
+
+    // Checkbox "- [ ] ..." o "- [x] ..."
+    const checkboxMatch = trimmed.match(/^[-*]\s+\[([ xX])\]\s+(.+)$/);
+    if (checkboxMatch) {
+      current!.items.push({
+        kind: 'checkbox',
+        checked: checkboxMatch[1].toLowerCase() === 'x',
+        text: checkboxMatch[2].trim(),
+      });
+      continue;
+    }
+
+    // Viñeta "- ..." o "* ..."
+    const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+    if (bulletMatch) {
+      const content = bulletMatch[1].trim();
+      const isPlaceholder = /^\(.*\)$/.test(content);
+      current!.items.push({
+        kind: 'bullet',
+        text: isPlaceholder ? content.slice(1, -1).trim() : content,
+        muted: isPlaceholder,
+      });
+      continue;
+    }
+
+    // Párrafo normal
+    const isPlaceholder = /^\(.*\)$/.test(trimmed);
+    current!.items.push({
+      kind: 'paragraph',
+      text: isPlaceholder ? trimmed.slice(1, -1).trim() : trimmed,
+      muted: isPlaceholder,
+    });
+  }
+
+  return sections.filter((s) => s.items.length > 0);
+}
+
+function renderInlineMemoryText(text: string): ReactNode {
+  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((token, idx) => {
+    if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+      return <strong key={idx}>{token.slice(2, -2)}</strong>;
+    }
+    if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+      return (
+        <code key={idx} className="ws-memory-inline-code">
+          {token.slice(1, -1)}
+        </code>
+      );
+    }
+    return <Fragment key={idx}>{token}</Fragment>;
+  });
+}
+
 interface WorkspaceDrawerProps {
   openTab: DrawerTab | null;
   mode: ChatMode;
@@ -137,6 +232,7 @@ export function WorkspaceDrawer({
 
   const [memoryDraft, setMemoryDraft] = useState('');
   const [memoryDirty, setMemoryDirty] = useState(false);
+  const [isEditingMemory, setIsEditingMemory] = useState(false);
   const [savingMemory, setSavingMemory] = useState(false);
   const [memorySavedBadge, setMemorySavedBadge] = useState(false);
   const [memoryError, setMemoryError] = useState<string | null>(null);
@@ -164,15 +260,27 @@ export function WorkspaceDrawer({
   useEffect(() => {
     setMemoryDraft(serverMemoria);
     setMemoryDirty(false);
+    setIsEditingMemory(false);
     setMemoryError(null);
     setMemorySavedBadge(false);
   }, [memoryTargetSlug]);
+
+  useEffect(() => {
+    if (openTab !== 'memory') {
+      setIsEditingMemory(false);
+    }
+  }, [openTab]);
 
   useEffect(() => {
     if (!memoryDirty) {
       setMemoryDraft(serverMemoria);
     }
   }, [serverMemoria, memoryDirty]);
+
+  const parsedMemorySections = useMemo(
+    () => parseMemorySections(memoryDraft),
+    [memoryDraft]
+  );
 
   useEffect(() => {
     if (!openTab) return;
@@ -241,6 +349,7 @@ export function WorkspaceDrawer({
       const savedText = data.memoria ?? memoryDraft;
       setMemoryDraft(savedText);
       setMemoryDirty(false);
+      setIsEditingMemory(false);
       setMemorySavedBadge(true);
       onMemorySaved(memoryTargetBot.slug, savedText);
       window.setTimeout(() => setMemorySavedBadge(false), 2600);
@@ -262,11 +371,13 @@ export function WorkspaceDrawer({
       <aside className="fb-drawer-panel" onClick={(e) => e.stopPropagation()}>
         <header className="fb-drawer-header">
           <div className="fb-drawer-identity">
-            {mode === 'team' ? (
-              <TeamBotAvatar members={teamMembers} size={34} />
-            ) : (
-              <BotAvatar bot={bot} size={34} showStatusDot />
-            )}
+            <div className="fb-drawer-avatar-alive">
+              {mode === 'team' ? (
+                <TeamBotAvatar members={teamMembers} size={36} animated />
+              ) : (
+                <BotAvatar bot={bot} size={36} showStatusDot animated />
+              )}
+            </div>
             <div className="fb-drawer-title-wrap">
               <strong>
                 {mode === 'team'
@@ -420,9 +531,34 @@ export function WorkspaceDrawer({
         ) : (
           <div className="ws-memory-panel fb-drawer-body">
             <div className="ws-memory-intro">
-              <p className="ws-memory-intro-title">
-                Notas y preferencias que recuerda este Kubo
-              </p>
+              <div className="ws-memory-intro-row">
+                <p className="ws-memory-intro-title">
+                  Notas y preferencias que recuerda este Kubo
+                </p>
+                {!isEditingMemory && (
+                  <div className="ws-memory-header-right">
+                    {memorySavedBadge && (
+                      <span className="mem-saved-pill" role="status">
+                        <Check size={12} />
+                        <span>Guardado ✓</span>
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="ws-memory-edit-btn"
+                      onClick={() => {
+                        setMemoryError(null);
+                        setIsEditingMemory(true);
+                      }}
+                      disabled={!memoryTargetBot}
+                    >
+                      <Pencil size={12} />
+                      <span>Editar</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               {mode === 'team' && (
                 <div className="ws-memory-switcher">
                   {teamMembers.map((member) => (
@@ -444,61 +580,139 @@ export function WorkspaceDrawer({
 
             {memoryError && <div className="chat-error-box">{memoryError}</div>}
 
-            <textarea
-              className="ws-memory-editor"
-              value={memoryDraft}
-              onChange={(e) => {
-                setMemoryDraft(e.target.value);
-                setMemoryDirty(true);
-                setMemorySavedBadge(false);
-              }}
-              spellCheck
-              placeholder="Escribí preferencias, datos útiles o recordatorios para este Kubo..."
-            />
+            {isEditingMemory ? (
+              <>
+                <textarea
+                  className="ws-memory-editor"
+                  value={memoryDraft}
+                  onChange={(e) => {
+                    setMemoryDraft(e.target.value);
+                    setMemoryDirty(true);
+                    setMemorySavedBadge(false);
+                  }}
+                  autoFocus
+                  spellCheck
+                  placeholder="Escribí preferencias, datos útiles o recordatorios para este Kubo..."
+                />
 
-            <div className="ws-memory-footer">
-              <p className="ws-memory-hint">
-                Se usa automáticamente en cada charla con {memoryTargetBot?.name ?? 'este Kubo'}.
-                Nunca guardes claves ni tokens.
-              </p>
+                <div className="ws-memory-footer">
+                  <p className="ws-memory-hint">
+                    Usá encabezados <code>## Sección</code> para organizar las tarjetas. Nunca
+                    guardes claves ni tokens.
+                  </p>
 
-              <div className="ws-memory-actions">
-                {memorySavedBadge && (
-                  <span className="mem-saved-pill" role="status">
-                    <Check size={12} />
-                    <span>Guardado ✓</span>
-                  </span>
-                )}
-                {memoryDirty && (
-                  <button
-                    type="button"
-                    className="mini-btn"
-                    onClick={() => {
-                      setMemoryDraft(serverMemoria);
-                      setMemoryDirty(false);
-                      setMemoryError(null);
-                    }}
-                    title="Descartar cambios no guardados"
-                    aria-label="Descartar cambios no guardados"
-                  >
-                    <RotateCcw size={13} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="primary-btn mem-save-btn"
-                  onClick={() => void handleSaveMemory()}
-                  disabled={!memoryDirty || savingMemory || !memoryTargetBot}
-                >
-                  {savingMemory ? (
-                    <Loader2 size={13} className="spin" />
+                  <div className="ws-memory-actions">
+                    <button
+                      type="button"
+                      className="ws-memory-cancel-btn"
+                      onClick={() => {
+                        setMemoryDraft(serverMemoria);
+                        setMemoryDirty(false);
+                        setMemoryError(null);
+                        setIsEditingMemory(false);
+                      }}
+                      disabled={savingMemory}
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      className="primary-btn mem-save-btn"
+                      onClick={() => void handleSaveMemory()}
+                      disabled={savingMemory || !memoryTargetBot}
+                    >
+                      {savingMemory ? (
+                        <Loader2 size={13} className="spin" />
+                      ) : (
+                        <Save size={13} />
+                      )}
+                      <span>{savingMemory ? 'Guardando...' : 'Guardar'}</span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="ws-memory-cards">
+                  {parsedMemorySections.length === 0 ? (
+                    <div className="ws-empty-box ws-memory-empty">
+                      <Brain size={22} className="ws-empty-icon" />
+                      <p>Todavía no hay notas guardadas.</p>
+                      <span>
+                        Usá <strong>Editar</strong> para sumar preferencias, contexto o pendientes
+                        que {memoryTargetBot?.name ?? 'este Kubo'} recordará en cada charla.
+                      </span>
+                    </div>
                   ) : (
-                    <Save size={13} />
+                    parsedMemorySections.map((section, sIdx) => (
+                      <section
+                        key={`${section.title}-${sIdx}`}
+                        className="ws-memory-card"
+                      >
+                        <header className="ws-memory-card-head">
+                          <span className="ws-memory-card-dot" aria-hidden="true" />
+                          <h4 className="ws-memory-card-title">{section.title}</h4>
+                        </header>
+                        <ul className="ws-memory-card-list">
+                          {section.items.map((item, iIdx) => {
+                            if (item.kind === 'checkbox') {
+                              return (
+                                <li
+                                  key={iIdx}
+                                  className={`ws-memory-item is-check ${
+                                    item.checked ? 'is-done' : ''
+                                  }`}
+                                >
+                                  <span
+                                    className={`ws-memory-check-box ${
+                                      item.checked ? 'checked' : ''
+                                    }`}
+                                    aria-hidden="true"
+                                  >
+                                    {item.checked && <Check size={10} strokeWidth={3} />}
+                                  </span>
+                                  <span>{renderInlineMemoryText(item.text)}</span>
+                                </li>
+                              );
+                            }
+                            if (item.kind === 'bullet') {
+                              return (
+                                <li
+                                  key={iIdx}
+                                  className={`ws-memory-item is-bullet ${
+                                    item.muted ? 'is-muted' : ''
+                                  }`}
+                                >
+                                  <span className="ws-memory-bullet-dot" aria-hidden="true" />
+                                  <span>{renderInlineMemoryText(item.text)}</span>
+                                </li>
+                              );
+                            }
+                            return (
+                              <li
+                                key={iIdx}
+                                className={`ws-memory-item is-para ${
+                                  item.muted ? 'is-muted' : ''
+                                }`}
+                              >
+                                <span>{renderInlineMemoryText(item.text)}</span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </section>
+                    ))
                   )}
-                  <span>{savingMemory ? 'Guardando...' : 'Guardar memoria'}</span>
-                </button>
-              </div>
-            </div>
+                </div>
+
+                <div className="ws-memory-footer">
+                  <p className="ws-memory-hint">
+                    Se usa automáticamente en cada charla con{' '}
+                    {memoryTargetBot?.name ?? 'este Kubo'}. Nunca guardes claves ni tokens.
+                  </p>
+                </div>
+              </>
+            )}
           </div>
         )}
       </aside>

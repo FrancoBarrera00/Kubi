@@ -773,16 +773,21 @@ export function ChatPanel({
 
   const themeStyle = useMemo<CSSProperties>(() => {
     const { r, g, b } = readableAccent.rgb;
+    const { r: gr, g: gg, b: gb } = readableAccent.glowRgb ?? readableAccent.rgb;
     return {
       '--bot-accent': readableAccent.accent,
       '--bot-accent-rgb': `${r}, ${g}, ${b}`,
+      '--bot-glow-rgb': `${gr}, ${gg}, ${gb}`,
       '--bot-accent-ambient': readableAccent.ambient,
       '--bot-accent-soft': readableAccent.soft,
       '--bot-accent-mid': readableAccent.mid,
       '--bot-accent-border': readableAccent.border,
       '--bot-accent-glow': readableAccent.glow,
       '--bot-surface-border': readableAccent.surfaceBorder,
-      '--bot-user-text': readableAccent.textColor,
+      '--bot-user-bg': readableAccent.bubbleBg,
+      '--bot-user-text': readableAccent.bubbleText,
+      '--bot-user-border': readableAccent.bubbleBorder,
+      '--bot-user-shadow': readableAccent.bubbleShadow,
     } as CSSProperties;
   }, [readableAccent]);
 

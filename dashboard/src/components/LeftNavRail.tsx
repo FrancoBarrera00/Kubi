@@ -4,8 +4,7 @@ import {
   MoreHorizontal,
   Pencil,
   Trash2,
-  Orbit,
-  MessageSquare,
+  LayoutGrid,
   KeyRound,
   Sparkles,
   PanelLeftClose,
@@ -147,21 +146,33 @@ export function LeftNavRail({
         </button>
       </div>
 
-      {/* Lista principal de Especialistas + botón compacto "+" */}
+      {/* Lista principal de Especialistas + acceso discreto al Baúl de Kubos + botón "+" */}
       <div className="fb-sidebar-section-head">
         <div className="fb-sidebar-section-left">
           <span>Especialistas</span>
           <span className="fb-sidebar-badge">{bots.length}</span>
         </div>
-        <button
-          type="button"
-          className="fb-section-add-btn"
-          onClick={onOpenCreateBot}
-          title="Crear nuevo bot"
-          aria-label="Crear nuevo bot"
-        >
-          <Plus size={14} strokeWidth={2.4} />
-        </button>
+        <div className="fb-section-actions">
+          <button
+            type="button"
+            className={`fb-section-add-btn fb-vault-icon-btn ${viewMode === 'swarm' ? 'active' : ''}`}
+            onClick={onToggleSwarm}
+            title={viewMode === 'swarm' ? 'Volver al chat' : 'Abrir Tu baúl de Kubos'}
+            aria-label={viewMode === 'swarm' ? 'Volver al chat' : 'Abrir Tu baúl de Kubos'}
+            aria-pressed={viewMode === 'swarm'}
+          >
+            <LayoutGrid size={13} strokeWidth={2.2} />
+          </button>
+          <button
+            type="button"
+            className="fb-section-add-btn"
+            onClick={onOpenCreateBot}
+            title="Crear nuevo bot"
+            aria-label="Crear nuevo bot"
+          >
+            <Plus size={14} strokeWidth={2.4} />
+          </button>
+        </div>
       </div>
 
       <nav className="fb-bots-list" aria-label="Lista de bots disponibles">
@@ -187,6 +198,8 @@ export function LeftNavRail({
               style={
                 {
                   '--row-accent': readable.activeBar,
+                  '--row-tint': readable.rowTint,
+                  '--row-border': readable.rowBorder,
                 } as React.CSSProperties
               }
               onClick={() => onSelectBot(bot.slug)}
@@ -252,10 +265,11 @@ export function LeftNavRail({
             .filter((b): b is BotInfo => Boolean(b));
           const isActive =
             viewMode === 'chat' && chatMode === 'team' && selectedTeamId === team.id;
-          const accentColor = getReadableAccentColor(
+          const teamReadable = getReadableAccentColor(
             members[0]?.status.color ?? '#10B981',
             theme
-          ).activeBar;
+          );
+          const accentColor = teamReadable.activeBar;
 
           return (
             <div
@@ -265,6 +279,13 @@ export function LeftNavRail({
             <button
               type="button"
               className={`fb-mode-btn team ${isActive ? 'active' : ''}`}
+              style={
+                {
+                  '--row-accent': teamReadable.activeBar,
+                  '--row-tint': teamReadable.rowTint,
+                  '--row-border': teamReadable.rowBorder,
+                } as React.CSSProperties
+              }
               onClick={() => onSelectTeam(team.id)}
               title={`${team.name} · ${members.map((m) => m.name).join(', ')}`}
             >
@@ -296,38 +317,6 @@ export function LeftNavRail({
             </div>
           );
         })}
-      </div>
-
-      {/* Estudio 3D: Tu baúl de Kubos */}
-      <div className="fb-sidebar-divider" />
-      <div className="fb-sidebar-modes">
-        <button
-          type="button"
-          className={`fb-mode-btn swarm ${viewMode === 'swarm' ? 'active' : ''}`}
-          onClick={onToggleSwarm}
-          title={
-            viewMode === 'swarm'
-              ? 'Volver a la conversación'
-              : 'Abrir Tu baúl de Kubos'
-          }
-        >
-          {viewMode === 'swarm' && (
-            <span className="fb-active-bar" style={{ background: '#A855F7' }} />
-          )}
-          <span className="fb-swarm-icon">
-            {viewMode === 'swarm' ? <MessageSquare size={16} /> : <Orbit size={16} />}
-          </span>
-          <span className="fb-bot-row-meta">
-            <strong className="fb-bot-row-name">
-              {viewMode === 'swarm' ? 'Volver al Chat' : 'Tu baúl de Kubos'}
-            </strong>
-            <span className="fb-bot-row-sub">
-              {viewMode === 'swarm'
-                ? 'Vista de conversación'
-                : `${bots.length} Kubos en tu baúl`}
-            </span>
-          </span>
-        </button>
       </div>
 
       {/* Pie fijo: Estado de API Key y Modelo + Interruptor Modo Claro / Oscuro */}

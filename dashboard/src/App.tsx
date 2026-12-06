@@ -290,16 +290,21 @@ export function App() {
   const ambientThemeStyle = useMemo<CSSProperties>(() => {
     const readable = getReadableAccentColor(activeThemeHex, theme);
     const { r, g, b } = readable.rgb;
+    const { r: gr, g: gg, b: gb } = readable.glowRgb ?? readable.rgb;
     return {
       '--bot-accent': readable.accent,
       '--bot-accent-rgb': `${r}, ${g}, ${b}`,
+      '--bot-glow-rgb': `${gr}, ${gg}, ${gb}`,
       '--bot-accent-ambient': readable.ambient,
       '--bot-accent-soft': readable.soft,
       '--bot-accent-mid': readable.mid,
       '--bot-accent-border': readable.border,
       '--bot-accent-glow': readable.glow,
       '--bot-surface-border': readable.surfaceBorder,
-      '--bot-user-text': readable.textColor,
+      '--bot-user-bg': readable.bubbleBg,
+      '--bot-user-text': readable.bubbleText,
+      '--bot-user-border': readable.bubbleBorder,
+      '--bot-user-shadow': readable.bubbleShadow,
     } as CSSProperties;
   }, [activeThemeHex, theme]);
 
