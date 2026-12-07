@@ -6,12 +6,39 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   GoogleGenAI,
-  Type,
   type Content,
   type FunctionDeclaration,
   type GenerateContentResponse,
   type Part,
 } from '@google/genai';
+import {
+  buildGoogleAppsScriptBridgeCode,
+  CATALOG_CONNECTORS,
+} from './connectorsCatalog';
+import {
+  generateBridgeSecret,
+  getEffectiveConnectorEntry,
+  listPublicConnectorsStatus,
+  loadConnectorsStore,
+  maskSecret,
+  mergeConnectorUpdate,
+  saveConnectorsStore,
+} from './connectorsStore';
+import { testDirectConnectorConnection } from './directConnectors';
+import {
+  invalidateMcpSession,
+  testMcpServerConnection,
+} from './mcpClient';
+import {
+  buildTurnToolSuite,
+  getPendingActionForBot,
+  savePendingActionForBot,
+  updatePendingActionStatus,
+  type PendingActionCardData,
+  type UnifiedToolEntry,
+  type UnifiedToolExecutionContext,
+} from './toolRegistry';
+import type { InlineImageInput } from './tools/nanoBanana';
 
 const execFileAsync = promisify(execFile);
 
@@ -26,7 +53,6 @@ function normalizeModel(raw?: string): string {
 function extractApiErrorMessage(err: unknown): string {
   if (err instanceof Error) {
     const msg = err.message || 'Error desconocido en Gemini API';
-    // Intentar extraer mensaje limpio si viene embebido como JSON
     try {
       const jsonStart = msg.indexOf('{');
       if (jsonStart !== -1) {
@@ -52,8 +78,12 @@ function isModelUnavailableError(err: unknown): boolean {
     msg.includes('404') ||
     msg.includes('not found') ||
     msg.includes('is not found') ||
-    msg.includes('not supported for generatecontent') ||
-    msg.includes('model_not_found')
+    msg.includes('not supported') ||
+    msg.includes('model_not_found') ||
+    msg.includes('unsupported model') ||
+    msg.includes('invalid model') ||
+    msg.includes('unknown model') ||
+    msg.includes('does not exist')
   );
 }
 
@@ -94,6 +124,17 @@ export interface ChatAttachment {
   downloadUrl: string;
   relativePath: string;
   summary?: string;
+  mimeType?: string;
+}
+
+export interface ChatCitation {
+  title: string;
+  url: string;
+}
+
+export interface SuggestedConnectorRef {
+  id: string;
+  name: string;
 }
 
 export interface UserUploadMeta {
@@ -112,6 +153,9 @@ export interface StoredChatMessage {
   attachments?: ChatAttachment[];
   uploads?: UserUploadMeta[];
   toolsUsed?: string[];
+  citations?: ChatCitation[];
+  pendingAction?: PendingActionCardData;
+  suggestedConnector?: SuggestedConnectorRef;
   timestamp: string;
 }
 
@@ -310,7 +354,8 @@ async function writeHistoryFile(
 
 async function readBotPromptContext(
   botsDir: string,
-  botSlug: string
+  botSlug: string,
+  connectorsPromptSection: string
 ): Promise<{ name: string; systemInstruction: string }> {
   const botDir = path.join(botsDir, botSlug);
   let agentsMd = '';
@@ -338,130 +383,19 @@ async function readBotPromptContext(
     memoriaMd,
     '',
     '---',
-    '## Instrucciones de ejecución en el Monitor Local:',
+    '## Instrucciones de ejecución en Kubi:',
     '- Respondé siempre en español rioplatense natural manteniendo tu personalidad.',
-    '- Tenés herramientas locales reales disponibles mediante function calling:',
-    '  - `generar_excel_gastos`: crea el archivo .xlsx ejecutivo en bots/raul/workspace/ y actualiza ultimo_balance.json.',
-    '  - `leer_balance_raul`: lee bots/raul/workspace/ultimo_balance.json para conocer sueldo, gastos y sobrante real.',
-    '  - `guardar_memoria`: guarda preferencias o aprendizajes útiles en tu memoria.md.',
-    '  - `listar_archivos_workspace`: lista archivos ya creados en tu workspace/.',
-    '  - `guardar_plan_inversion`: guarda un informe Markdown en bots/jose/workspace/Plan_Inversion_YYYY-MM.md.',
-    '  - `guardar_archivo_workspace`: guarda cualquier entregable (.md, .csv, .txt, .json o .html) en tu workspace/ y le muestra al usuario una tarjeta de descarga.',
-    '- Cuando el usuario pida un reporte, tabla, lista o documento descargable, usá `guardar_archivo_workspace` con el contenido completo (no digas que lo guardaste sin llamar la herramienta).',
-    '- Si el usuario adjunta archivos, vas a recibir su contenido entre etiquetas <archivo_adjunto> o como PDF/imagen: analizalos y citá datos reales de ellos.',
-    '- Cuando el usuario te pida generar un Excel o analizar el balance de Raúl, ejecutá la herramienta correspondiente en vez de inventar datos.',
+    '- Tenés herramientas reales disponibles mediante function calling para workspace, PC local, web, YouTube, Nano Banana (imágenes) y apps conectadas:',
+    '  - `generar_excel_gastos`, `leer_balance_raul`, `guardar_memoria`, `listar_archivos_workspace`, `guardar_plan_inversion`, `guardar_archivo_workspace`.',
+    '- Cuando el usuario pida un reporte, tabla, lista o documento descargable, usá `guardar_archivo_workspace` con el contenido completo.',
+    '- Si el usuario adjunta archivos o imágenes, analizalos con precisión o retocalos con `edit_or_generate_image` si pide editar/mejorar una imagen.',
     '- Sé claro, estructurado y directo.',
+    '',
+    connectorsPromptSection,
   ].join('\n');
 
   return { name, systemInstruction };
 }
-
-const TOOL_DECLARATIONS: FunctionDeclaration[] = [
-  {
-    name: 'generar_excel_gastos',
-    description:
-      'Ejecuta el script Python generador_excel_gastos.py para crear el Panel de Gastos Mensual (.xlsx) con KPIs, fórmulas SUM/SUMIF y gráfico nativo en bots/raul/workspace/ y guarda ultimo_balance.json.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        sueldo: {
-          type: Type.NUMBER,
-          description: 'Sueldo neto mensual del usuario en pesos argentinos (ARS).',
-        },
-        mes: {
-          type: Type.STRING,
-          description: 'Mes del panel en formato AAAA-MM (ej. 2026-12).',
-        },
-        gastos: {
-          type: Type.ARRAY,
-          description: 'Lista de gastos fijos y variables del mes.',
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              categoria: { type: Type.STRING, description: 'Ej. Vivienda, Servicios, Supermercado, Transporte, Salidas' },
-              concepto: { type: Type.STRING, description: 'Descripción corta del gasto' },
-              tipo: { type: Type.STRING, description: 'Fijo o Variable' },
-              monto: { type: Type.NUMBER, description: 'Monto numérico en ARS' },
-              fecha: { type: Type.STRING, description: 'Fecha YYYY-MM-DD (opcional)' },
-              estado: { type: Type.STRING, description: 'Pagado o Pendiente (opcional)' },
-            },
-            required: ['categoria', 'concepto', 'tipo', 'monto'],
-          },
-        },
-        notify_to: {
-          type: Type.STRING,
-          description: 'Opcional: slug del bot destinatario (ej. "jose") para animar la transferencia del Excel.',
-        },
-      },
-      required: ['sueldo', 'gastos'],
-    },
-  },
-  {
-    name: 'leer_balance_raul',
-    description:
-      'Lee bots/raul/workspace/ultimo_balance.json para obtener sueldo, gastos totales, sobrante mensual invertible y ruta del último Excel generado por Raúl.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {},
-    },
-  },
-  {
-    name: 'guardar_memoria',
-    description:
-      'Guarda una nueva preferencia, regla o dato útil en bots/<botSlug>/memoria.md (nunca guardar contraseñas ni API keys).',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        nota: { type: Type.STRING, description: 'Dato o preferencia concreta en 1 línea.' },
-        seccion: {
-          type: Type.STRING,
-          description:
-            'Sección destino: Preferencias del usuario, Contexto activo, Aprendizajes y decisiones o Pendientes.',
-        },
-      },
-      required: ['nota'],
-    },
-  },
-  {
-    name: 'listar_archivos_workspace',
-    description:
-      'Lista los archivos generados dentro de bots/<botSlug>/workspace/ con sus rutas de descarga.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {},
-    },
-  },
-  {
-    name: 'guardar_plan_inversion',
-    description:
-      'Guarda el informe completo de inversión en Markdown en bots/jose/workspace/Plan_Inversion_<mes>.md para que el usuario pueda descargarlo desde el chat.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        mes: { type: Type.STRING, description: 'Mes en formato AAAA-MM (ej. 2026-12).' },
-        contenido_markdown: { type: Type.STRING, description: 'Contenido completo del plan en Markdown.' },
-      },
-      required: ['mes', 'contenido_markdown'],
-    },
-  },
-  {
-    name: 'guardar_archivo_workspace',
-    description:
-      'Guarda un archivo entregable (.md, .csv, .txt, .json o .html) dentro de bots/<botSlug>/workspace/ para que el usuario lo descargue desde el chat. Usala siempre que el usuario pida un reporte, tabla o documento descargable.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        filename: {
-          type: Type.STRING,
-          description: 'Nombre del archivo con extensión (ej. Reporte_Ventas_2026-12.md o tabla_gastos.csv).',
-        },
-        content: { type: Type.STRING, description: 'Contenido completo del archivo en texto.' },
-        resumen: { type: Type.STRING, description: 'Opcional: descripción corta (1 línea) del entregable.' },
-      },
-      required: ['filename', 'content'],
-    },
-  },
-];
 
 const WORKSPACE_TEXT_EXTENSIONS = new Set(['.md', '.csv', '.txt', '.json', '.html']);
 const MAX_WORKSPACE_FILE_BYTES = 2 * 1024 * 1024;
@@ -479,7 +413,6 @@ export function sanitizeWorkspaceFileName(raw: string): string {
   let ext = path.extname(clean).toLowerCase();
   let stem = ext ? clean.slice(0, -ext.length) : clean;
   if (!WORKSPACE_TEXT_EXTENSIONS.has(ext)) {
-    // Extensión no permitida o ausente: se fuerza Markdown
     stem = clean.replace(/\./g, '_');
     ext = '.md';
   }
@@ -537,6 +470,7 @@ const UPLOAD_MIME_BY_EXT: Record<string, string> = {
   '.json': 'application/json',
 };
 const TEXT_UPLOAD_EXTS = new Set(['.csv', '.txt', '.md', '.json']);
+const IMAGE_UPLOAD_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 
 export class HttpError extends Error {
   status: number;
@@ -549,6 +483,7 @@ export class HttpError extends Error {
 interface PreparedUploads {
   parts: Part[];
   meta: UserUploadMeta[];
+  imageInputs: InlineImageInput[];
 }
 
 async function prepareUploads(
@@ -557,7 +492,9 @@ async function prepareUploads(
   repoRoot: string,
   req: IncomingMessage
 ): Promise<PreparedUploads> {
-  if (!Array.isArray(rawUploads) || rawUploads.length === 0) return { parts: [], meta: [] };
+  if (!Array.isArray(rawUploads) || rawUploads.length === 0) {
+    return { parts: [], meta: [], imageInputs: [] };
+  }
   if (rawUploads.length > UPLOAD_MAX_FILES) {
     throw new HttpError(400, `Podés adjuntar hasta ${UPLOAD_MAX_FILES} archivos por mensaje.`);
   }
@@ -588,6 +525,8 @@ async function prepareUploads(
   await fs.mkdir(storeDir, { recursive: true });
   const parts: Part[] = [];
   const meta: UserUploadMeta[] = [];
+  const imageInputs: InlineImageInput[] = [];
+
   const binaryTotal = decoded
     .filter((d) => !TEXT_UPLOAD_EXTS.has(d.ext))
     .reduce((acc, d) => acc + d.bytes.length, 0);
@@ -601,6 +540,14 @@ async function prepareUploads(
       await fs.writeFile(storedPath, d.bytes).catch(() => undefined);
     }
     meta.push({ fileName: d.name, mimeType: d.mimeType, size: d.bytes.length });
+
+    if (IMAGE_UPLOAD_EXTS.has(d.ext)) {
+      imageInputs.push({
+        fileName: d.name,
+        mimeType: d.mimeType,
+        base64Data: d.bytes.toString('base64'),
+      });
+    }
 
     if (TEXT_UPLOAD_EXTS.has(d.ext)) {
       let text = d.bytes.toString('utf-8').replace(/^\uFEFF/, '');
@@ -636,7 +583,7 @@ async function prepareUploads(
     parts.push({ inlineData: { mimeType: d.mimeType, data: d.bytes.toString('base64') } });
   }
 
-  return { parts, meta };
+  return { parts, meta, imageInputs };
 }
 
 function uploadsMarker(meta?: UserUploadMeta[]): string {
@@ -644,7 +591,7 @@ function uploadsMarker(meta?: UserUploadMeta[]): string {
   return `\n[Adjuntos: ${meta.map((m) => m.fileName).join(', ')}]`;
 }
 
-async function executeLocalTool(
+async function executeLegacyWorkspaceTool(
   repoRoot: string,
   botsDir: string,
   botSlug: string,
@@ -756,7 +703,7 @@ async function executeLocalTool(
         : 'Aprendizajes y decisiones';
 
     if (!nota) return { ok: false, error: 'Nota vacía.' };
-    if (/AIza|sk-|password|contraseñ/i.test(nota)) {
+    if (/AIza|sk-|ntn_|ghp_|password|contraseñ/i.test(nota)) {
       return { ok: false, error: 'Bloqueado: no se permiten secretos ni contraseñas en memoria.md.' };
     }
 
@@ -881,6 +828,58 @@ async function executeLocalTool(
   return { ok: false, error: `Herramienta desconocida: ${toolName}` };
 }
 
+function detectDisconnectedConnectorMention(
+  userMessage: string,
+  disconnectedCatalog: Array<{ id: string; name: string }>
+): SuggestedConnectorRef | undefined {
+  const lower = userMessage.toLowerCase();
+  const patterns: Array<{ id: string; regex: RegExp }> = [
+    { id: 'google-workspace', regex: /\b(google\s*calendar|calendario|agend[aá]|gmail|google\s*drive)\b/i },
+    { id: 'canva', regex: /\bcanva\b/i },
+    { id: 'notion', regex: /\bnotion\b/i },
+    { id: 'notebooklm', regex: /\bnotebook\s*lm\b/i },
+    { id: 'obsidian', regex: /\bobsidian\b/i },
+    { id: 'todoist', regex: /\btodoist\b/i },
+    { id: 'github', regex: /\bgithub\b/i },
+  ];
+  for (const p of patterns) {
+    if (p.regex.test(lower)) {
+      const found = disconnectedCatalog.find((d) => d.id === p.id);
+      if (found) return { id: found.id, name: found.name };
+    }
+  }
+  return undefined;
+}
+
+function dedupeCitations(list: ChatCitation[]): ChatCitation[] {
+  const seen = new Set<string>();
+  const out: ChatCitation[] = [];
+  for (const c of list) {
+    const url = (c.url ?? '').trim();
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    out.push({
+      title: (c.title ?? '').trim() || new URL(url).hostname,
+      url,
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+function toGenerateContentFunctionDecls(
+  toolsMap: Map<string, UnifiedToolEntry>
+): FunctionDeclaration[] {
+  return Array.from(toolsMap.values()).map(
+    (t) =>
+      ({
+        name: t.name,
+        description: t.description,
+        parametersJsonSchema: t.parameters,
+      }) as unknown as FunctionDeclaration
+  );
+}
+
 async function runBotTurn(params: {
   repoRoot: string;
   botsDir: string;
@@ -889,116 +888,688 @@ async function runBotTurn(params: {
   history: StoredChatMessage[];
   defaultNotifyTo?: string;
   extraParts?: Part[];
+  currentTurnImages?: InlineImageInput[];
+  teamId?: string;
   req?: IncomingMessage;
 }): Promise<{
   botName: string;
   reply: string;
   attachments: ChatAttachment[];
   toolsUsed: string[];
+  citations: ChatCitation[];
+  pendingAction?: PendingActionCardData;
+  suggestedConnector?: SuggestedConnectorRef;
   usedModel: string;
 }> {
-  const { repoRoot, botsDir, botSlug, userMessage, history, defaultNotifyTo, extraParts, req } = params;
+  const {
+    repoRoot,
+    botsDir,
+    botSlug,
+    userMessage,
+    history,
+    defaultNotifyTo,
+    extraParts,
+    currentTurnImages = [],
+    teamId,
+    req,
+  } = params;
+
   const { apiKey, model } = await getGeminiConfig(repoRoot, req);
   if (!apiKey) {
     throw new Error(
-      'Falta configurar GEMINI_API_KEY. Hacé clic en el botón "API Key" arriba a la derecha o agregala en el archivo .env en la raíz.'
+      'Falta configurar GEMINI_API_KEY. Hacé clic en "API Key / Ajustes" abajo a la izquierda o agregala en .env.'
     );
   }
 
   const ai = new GoogleGenAI({ apiKey });
-  const { name: botName, systemInstruction } = await readBotPromptContext(botsDir, botSlug);
+  const suite = await buildTurnToolSuite({ repoRoot, botsDir, botSlug });
+  const { name: botName, systemInstruction } = await readBotPromptContext(
+    botsDir,
+    botSlug,
+    suite.connectorsPromptSection
+  );
+
   const attachments: ChatAttachment[] = [];
   const toolsUsed: string[] = [];
+  const rawCitations: ChatCitation[] = [];
+  let pendingAction: PendingActionCardData | undefined;
+  let suggestedConnector: SuggestedConnectorRef | undefined;
+
+  const toolCtx: UnifiedToolExecutionContext = {
+    repoRoot,
+    botsDir,
+    botSlug,
+    apiKey,
+    defaultNotifyTo,
+    currentTurnImages,
+    onAttachment: (att) => {
+      attachments.push(att);
+      void appendPipelineEvent(botsDir, {
+        type: 'file_ready',
+        from: botSlug,
+        to: 'usuario',
+        text: `Archivo listo: ${att.fileName}`,
+        fileName: att.fileName,
+        filePath: att.relativePath,
+        summary: att.summary || 'Archivo generado en workspace',
+      });
+    },
+    onSuggestedConnector: (info) => {
+      suggestedConnector = info;
+    },
+    onStatusUpdate: (taskLabel, progress) =>
+      updateBotStatus(botsDir, botSlug, 'working', taskLabel, progress),
+    executeLegacyWorkspaceTool: (toolName, args) =>
+      executeLegacyWorkspaceTool(
+        repoRoot,
+        botsDir,
+        botSlug,
+        toolName,
+        args,
+        attachments,
+        defaultNotifyTo
+      ),
+  };
 
   const initialTask =
     extraParts && extraParts.length > 0
       ? 'Analizando adjunto...'
-      : 'Consultando memoria...';
-  await updateBotStatus(botsDir, botSlug, 'thinking', initialTask, 20);
-
-  const contents: Content[] = history.slice(-14).map((m) => ({
-    role: m.role === 'user' ? 'user' : 'model',
-    parts: [{ text: `${m.text}${uploadsMarker(m.uploads)}` }],
-  }));
-  contents.push({ role: 'user', parts: [{ text: userMessage }, ...(extraParts ?? [])] });
+      : 'Pensando...';
+  await updateBotStatus(botsDir, botSlug, 'thinking', initialTask, 18);
 
   let finalReply = '';
-  let activeModel = model;
+  let activeModel = normalizeModel(model);
+  const MAX_STEPS = 8;
+
+  const hasFileUriUpload = (extraParts ?? []).some((p) => Boolean(p.fileData?.fileUri));
 
   try {
-    for (let step = 0; step < 5; step += 1) {
-      if (step > 0) {
-        await updateBotStatus(botsDir, botSlug, 'working', 'Redactando respuesta...', 88);
-      }
-      const { response, usedModel } = await generateWithFallback(ai, activeModel, contents, {
-        systemInstruction,
-        tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
-        temperature: 0.55,
-        maxOutputTokens: 2400,
-      });
-      activeModel = usedModel;
+    let handledByInteractions = false;
 
-      const parts: Part[] = response.candidates?.[0]?.content?.parts ?? [];
-      const functionCalls = parts.filter((p) => Boolean(p.functionCall));
-
-      if (functionCalls.length > 0) {
-        contents.push({ role: 'model', parts });
-        const responseParts: Part[] = [];
-
-        for (const callPart of functionCalls) {
-          const fn = callPart.functionCall!;
-          const fnName = fn.name ?? '';
-          toolsUsed.push(fnName);
-          const result = await executeLocalTool(
-            repoRoot,
-            botsDir,
-            botSlug,
-            fnName,
-            (fn.args as Record<string, unknown>) ?? {},
-            attachments,
-            defaultNotifyTo
-          );
-          responseParts.push({
-            functionResponse: {
-              name: fnName,
-              response: result,
-            },
+    // --- MOTOR PRINCIPAL: Gemini 4 Interactions API (combina google_search + function calling nativo) ---
+    if (!hasFileUriUpload) {
+      try {
+        const interactionTools: Array<Record<string, unknown>> = [];
+        if (suite.googleSearchEnabled) {
+          interactionTools.push({ type: 'google_search' });
+        }
+        for (const t of suite.toolsMap.values()) {
+          interactionTools.push({
+            type: 'function',
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters,
           });
         }
 
-        contents.push({ role: 'user', parts: responseParts });
-        continue;
+        const historyTranscript =
+          history.length > 0
+            ? [
+                '<historial_reciente_conversacion>',
+                ...history.slice(-12).map((m) => {
+                  const who = m.role === 'user' ? 'Usuario' : m.botName || botName;
+                  return `${who}: ${m.text}${uploadsMarker(m.uploads)}`;
+                }),
+                '</historial_reciente_conversacion>\n',
+              ].join('\n')
+            : '';
+
+        const inputBlocks: Array<Record<string, unknown>> = [
+          {
+            type: 'text',
+            text: `${historyTranscript}${userMessage}`,
+          },
+        ];
+
+        for (const p of extraParts ?? []) {
+          if (p.text && !p.text.startsWith('Archivo adjunto:')) {
+            inputBlocks.push({ type: 'text', text: p.text });
+          } else if (p.inlineData?.data && p.inlineData?.mimeType) {
+            const mime = p.inlineData.mimeType;
+            if (mime.startsWith('image/')) {
+              inputBlocks.push({
+                type: 'image',
+                data: p.inlineData.data,
+                mime_type: mime,
+              });
+            } else if (mime === 'application/pdf') {
+              inputBlocks.push({
+                type: 'document',
+                data: p.inlineData.data,
+                mime_type: mime,
+              });
+            }
+          }
+        }
+
+        const candidateModels = Array.from(new Set([activeModel, ...FALLBACK_MODELS]));
+        let prevInteractionId: string | undefined;
+        let currentInput: unknown = inputBlocks;
+
+        for (let step = 0; step < MAX_STEPS; step += 1) {
+          let interactionResp: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
+          let stepErr: unknown = null;
+
+          for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
+            const tryModel = candidateModels[mIdx];
+            try {
+              interactionResp = await ai.interactions.create({
+                model: tryModel,
+                system_instruction: systemInstruction,
+                input: currentInput as never,
+                tools: interactionTools as never,
+                ...(prevInteractionId ? { previous_interaction_id: prevInteractionId } : {}),
+              });
+              activeModel = tryModel;
+              break;
+            } catch (err) {
+              stepErr = err;
+              if (isModelUnavailableError(err) && mIdx < candidateModels.length - 1) {
+                continue;
+              }
+              throw err;
+            }
+          }
+
+          if (!interactionResp) {
+            throw stepErr ?? new Error('Sin respuesta de Gemini Interactions API.');
+          }
+
+          handledByInteractions = true;
+          prevInteractionId = interactionResp.id;
+
+          const steps = interactionResp.steps ?? [];
+          const fnCallSteps: Array<{
+            id: string;
+            name: string;
+            arguments: Record<string, unknown>;
+          }> = [];
+          let stepOutputText = '';
+
+          for (const st of steps) {
+            const stRec = st as unknown as Record<string, unknown>;
+            if (st.type === 'google_search_call') {
+              if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
+              await updateBotStatus(botsDir, botSlug, 'working', '🌐 Buscando en Google...', 42);
+            } else if (st.type === 'function_call') {
+              fnCallSteps.push({
+                id: String(stRec.id ?? `call_${Date.now()}`),
+                name: String(stRec.name ?? ''),
+                arguments:
+                  stRec.arguments && typeof stRec.arguments === 'object'
+                    ? (stRec.arguments as Record<string, unknown>)
+                    : {},
+              });
+            } else if (st.type === 'model_output' && Array.isArray(stRec.content)) {
+              for (const block of stRec.content as Array<Record<string, unknown>>) {
+                if (block.type === 'text' && typeof block.text === 'string') {
+                  stepOutputText += block.text;
+                  if (Array.isArray(block.annotations)) {
+                    for (const ann of block.annotations as Array<Record<string, unknown>>) {
+                      if (ann.type === 'url_citation' && typeof ann.url === 'string') {
+                        rawCitations.push({
+                          title: typeof ann.title === 'string' ? ann.title : '',
+                          url: ann.url,
+                        });
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          if (fnCallSteps.length === 0) {
+            finalReply = (interactionResp.output_text ?? stepOutputText ?? '').trim();
+            break;
+          }
+
+          const functionResultsInput: Array<Record<string, unknown>> = [];
+
+          for (const call of fnCallSteps) {
+            const toolEntry = suite.toolsMap.get(call.name);
+            if (!toolEntry) {
+              functionResultsInput.push({
+                type: 'function_result',
+                name: call.name,
+                call_id: call.id,
+                is_error: true,
+                result: [{ type: 'text', text: JSON.stringify({ ok: false, error: `Herramienta no disponible: ${call.name}` }) }],
+              });
+              continue;
+            }
+
+            // Si es de ESCRITURA / IMPACTO -> Pausar y emitir Tarjeta de Confirmación Visual
+            if (toolEntry.access === 'write') {
+              try {
+                const preview = toolEntry.buildPreview
+                  ? toolEntry.buildPreview(call.arguments, repoRoot)
+                  : {
+                      title: `${toolEntry.connectorName}: ${toolEntry.name}`,
+                      summaryLines: [JSON.stringify(call.arguments).slice(0, 240)],
+                    };
+
+                const actionId = `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                const card: PendingActionCardData = {
+                  actionId,
+                  botSlug,
+                  toolName: toolEntry.name,
+                  connectorId: toolEntry.connectorId,
+                  connectorName: toolEntry.connectorName,
+                  title: preview.title,
+                  summaryLines: preview.summaryLines,
+                  safetyNote: preview.safetyNote,
+                  status: 'pending',
+                  createdAt: nowIso(),
+                };
+
+                await savePendingActionForBot(botsDir, botSlug, {
+                  ...card,
+                  args: call.arguments,
+                  userMessage,
+                  teamId,
+                });
+
+                pendingAction = card;
+                finalReply =
+                  stepOutputText.trim() ||
+                  `Preparé los cambios en **${toolEntry.connectorName}**. Revisá el detalle acá abajo y confirmá si querés que lo ejecute:`;
+                break;
+              } catch (previewErr) {
+                // Ej. ruta protegida bloqueada: devolver error al modelo para que corrija/explique
+                const msg =
+                  previewErr instanceof Error ? previewErr.message : 'Acción bloqueada por validación de seguridad.';
+                functionResultsInput.push({
+                  type: 'function_result',
+                  name: call.name,
+                  call_id: call.id,
+                  is_error: true,
+                  result: [{ type: 'text', text: JSON.stringify({ ok: false, error: msg }) }],
+                });
+                continue;
+              }
+            }
+
+            // Si es de SOLO LECTURA -> Ejecutar directo con estado discreto en vivo
+            toolsUsed.push(toolEntry.name);
+            await updateBotStatus(
+              botsDir,
+              botSlug,
+              'working',
+              toolEntry.statusLabel(call.arguments),
+              Math.min(82, 35 + step * 14)
+            );
+            let toolResult: Record<string, unknown>;
+            try {
+              toolResult = await toolEntry.execute(call.arguments, toolCtx);
+            } catch (execErr) {
+              toolResult = {
+                ok: false,
+                error: execErr instanceof Error ? execErr.message : 'Error ejecutando herramienta.',
+              };
+            }
+
+            functionResultsInput.push({
+              type: 'function_result',
+              name: call.name,
+              call_id: call.id,
+              result: [{ type: 'text', text: JSON.stringify(toolResult) }],
+            });
+          }
+
+          if (pendingAction) {
+            break;
+          }
+
+          await updateBotStatus(botsDir, botSlug, 'working', 'Analizando resultados...', 86);
+          currentInput = functionResultsInput;
+        }
+      } catch (interactionsErr) {
+        if (handledByInteractions) {
+          throw new Error(extractApiErrorMessage(interactionsErr));
+        }
+        // Si falló el primer llamado a /interactions, cae al fallback clásico generateContent
+      }
+    }
+
+    // --- FALLBACK COMPATIBLE: ai.models.generateContent ---
+    if (!handledByInteractions) {
+      // En generateContent clásico, si hay functionDeclarations activas agregamos un puente
+      // directo a Google Search Grounding nativo (gratis, misma API Key) que devuelve citas reales.
+      if (suite.googleSearchEnabled && !suite.toolsMap.has('google_web_search')) {
+        suite.toolsMap.set('google_web_search', {
+          name: 'google_web_search',
+          description:
+            'Busca en tiempo real en Google (noticias, precios, tendencias, datos actuales o búsquedas enfocadas con site:youtube.com, site:tiktok.com, site:reddit.com) usando Google Search Grounding nativo y devuelve síntesis con fuentes citadas.',
+          parameters: {
+            type: 'object',
+            properties: {
+              query: {
+                type: 'string',
+                description:
+                  'Consulta de búsqueda en Google (podés incluir operadores como site:reddit.com o fechas actuales).',
+              },
+            },
+            required: ['query'],
+          },
+          access: 'read',
+          connectorName: 'Google Search',
+          statusLabel: (args) =>
+            `🌐 Buscando en Google: "${String(args.query ?? '').slice(0, 36)}"...`,
+          execute: async (args) => {
+            const q = String(args.query ?? '').trim();
+            if (!q) return { ok: false, error: 'Consulta vacía.' };
+
+            // 1. Intentar Google Search Grounding nativo de Gemini (probando modelo activo y flash-lite ante 429)
+            const groundingModels = Array.from(
+              new Set([activeModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])
+            );
+            for (const gModel of groundingModels) {
+              try {
+                const searchResp = await ai.models.generateContent({
+                  model: gModel,
+                  contents: `Buscá información actual y verificada en Google sobre: ${q}\nDevolvé los datos concretos, fechas y hechos clave encontrados.`,
+                  config: {
+                    tools: [{ googleSearch: {} }],
+                    maxOutputTokens: 1800,
+                  },
+                });
+                const cand = searchResp.candidates?.[0];
+                const chunks = cand?.groundingMetadata?.groundingChunks ?? [];
+                const foundSources: ChatCitation[] = [];
+                for (const ch of chunks) {
+                  if (ch.web?.uri) {
+                    const cit = {
+                      title: ch.web.title || new URL(ch.web.uri).hostname,
+                      url: ch.web.uri,
+                    };
+                    rawCitations.push(cit);
+                    foundSources.push(cit);
+                  }
+                }
+                if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
+                return {
+                  ok: true,
+                  query: q,
+                  groundedSummary: (searchResp.text ?? '').trim(),
+                  sources: dedupeCitations(foundSources),
+                };
+              } catch (gErr) {
+                const msg = extractApiErrorMessage(gErr).toLowerCase();
+                if (msg.includes('429') || msg.includes('quota') || isModelUnavailableError(gErr)) {
+                  continue;
+                }
+                break;
+              }
+            }
+
+            // 2. Respaldo automático sin API Key extra si la cuota gratuita de Grounding devolvió 429
+            try {
+              const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=es-419&gl=AR&ceid=AR:es-419`;
+              const rssRes = await fetch(rssUrl, {
+                headers: { 'User-Agent': 'Mozilla/5.0 KubiSearch/1.0' },
+                signal: AbortSignal.timeout(9000),
+              });
+              if (rssRes.ok) {
+                const xml = await rssRes.text();
+                const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)].slice(0, 8);
+                const parsedItems = items.map((m) => {
+                  const block = m[1];
+                  const title =
+                    block
+                      .match(/<title>([\s\S]*?)<\/title>/i)?.[1]
+                      ?.replace(/<!\[CDATA\[|\]\]>/g, '')
+                      .trim() ?? '';
+                  const link = block.match(/<link>([\s\S]*?)<\/link>/i)?.[1]?.trim() ?? '';
+                  const pubDate = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1]?.trim() ?? '';
+                  const sourceName =
+                    block
+                      .match(/<source[^>]*>([\s\S]*?)<\/source>/i)?.[1]
+                      ?.replace(/<!\[CDATA\[|\]\]>/g, '')
+                      .trim() ?? 'Google News';
+                  if (link) {
+                    rawCitations.push({ title: sourceName || title.slice(0, 36), url: link });
+                  }
+                  return { title, source: sourceName, pubDate, url: link };
+                });
+
+                if (parsedItems.length > 0) {
+                  if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
+                  return {
+                    ok: true,
+                    query: q,
+                    results: parsedItems,
+                  };
+                }
+              }
+            } catch {
+              // Ignorar error de RSS fallback
+            }
+
+            return {
+              ok: false,
+              error: 'Límite de cuota temporal (429) en Google Search Grounding. Usá web_fetch sobre un sitio relevante.',
+            };
+          },
+        });
       }
 
-      finalReply =
-        response.text?.trim() ||
-        parts
-          .map((p) => p.text ?? '')
-          .join('')
-          .trim();
-      break;
+      const contents: Content[] = history.slice(-14).map((m) => ({
+        role: m.role === 'user' ? 'user' : 'model',
+        parts: [{ text: `${m.text}${uploadsMarker(m.uploads)}` }],
+      }));
+      contents.push({ role: 'user', parts: [{ text: userMessage }, ...(extraParts ?? [])] });
+
+      const fnDecls = toGenerateContentFunctionDecls(suite.toolsMap);
+
+      for (let step = 0; step < MAX_STEPS; step += 1) {
+        if (step > 0) {
+          await updateBotStatus(botsDir, botSlug, 'working', 'Redactando respuesta...', 88);
+        }
+
+        let response: GenerateContentResponse;
+        let usedModel: string;
+        try {
+          const combinedTools: Array<Record<string, unknown>> = [];
+          if (suite.googleSearchEnabled) combinedTools.push({ googleSearch: {} });
+          if (fnDecls.length > 0) combinedTools.push({ functionDeclarations: fnDecls });
+
+          const r = await generateWithFallback(ai, activeModel, contents, {
+            systemInstruction,
+            ...(combinedTools.length > 0 ? { tools: combinedTools } : {}),
+            maxOutputTokens: 4096,
+          });
+          response = r.response;
+          usedModel = r.usedModel;
+        } catch {
+          // Si un modelo legacy rechaza combinar googleSearch + functionDeclarations en generateContent
+          const r = await generateWithFallback(ai, activeModel, contents, {
+            systemInstruction,
+            ...(fnDecls.length > 0 ? { tools: [{ functionDeclarations: fnDecls }] } : {}),
+            maxOutputTokens: 4096,
+          });
+          response = r.response;
+          usedModel = r.usedModel;
+        }
+        activeModel = usedModel;
+
+        const candidate = response.candidates?.[0];
+        const groundingChunks = candidate?.groundingMetadata?.groundingChunks ?? [];
+        if (groundingChunks.length > 0) {
+          if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
+          for (const ch of groundingChunks) {
+            if (ch.web?.uri) {
+              rawCitations.push({
+                title: ch.web.title ?? '',
+                url: ch.web.uri,
+              });
+            }
+          }
+        }
+
+        const parts: Part[] = candidate?.content?.parts ?? [];
+        const functionCalls = parts.filter((p) => Boolean(p.functionCall));
+
+        if (functionCalls.length > 0) {
+          contents.push({ role: 'model', parts });
+          const responseParts: Part[] = [];
+
+          for (const callPart of functionCalls) {
+            const fn = callPart.functionCall!;
+            const fnName = fn.name ?? '';
+            const fnArgs = ((fn.args as Record<string, unknown>) ?? {});
+            const toolEntry = suite.toolsMap.get(fnName);
+
+            if (!toolEntry) {
+              responseParts.push({
+                functionResponse: {
+                  name: fnName,
+                  response: { ok: false, error: `Herramienta desconocida: ${fnName}` },
+                },
+              });
+              continue;
+            }
+
+            if (toolEntry.access === 'write') {
+              try {
+                const preview = toolEntry.buildPreview
+                  ? toolEntry.buildPreview(fnArgs, repoRoot)
+                  : {
+                      title: `${toolEntry.connectorName}: ${toolEntry.name}`,
+                      summaryLines: [JSON.stringify(fnArgs).slice(0, 240)],
+                    };
+                const actionId = `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                const card: PendingActionCardData = {
+                  actionId,
+                  botSlug,
+                  toolName: toolEntry.name,
+                  connectorId: toolEntry.connectorId,
+                  connectorName: toolEntry.connectorName,
+                  title: preview.title,
+                  summaryLines: preview.summaryLines,
+                  safetyNote: preview.safetyNote,
+                  status: 'pending',
+                  createdAt: nowIso(),
+                };
+                await savePendingActionForBot(botsDir, botSlug, {
+                  ...card,
+                  args: fnArgs,
+                  userMessage,
+                  teamId,
+                });
+                pendingAction = card;
+                const textBefore = parts
+                  .map((p) => p.text ?? '')
+                  .join('')
+                  .trim();
+                finalReply =
+                  textBefore ||
+                  `Preparé los cambios en **${toolEntry.connectorName}**. Revisá el resumen abajo y confirmá para ejecutarlo:`;
+                break;
+              } catch (previewErr) {
+                responseParts.push({
+                  functionResponse: {
+                    name: fnName,
+                    response: {
+                      ok: false,
+                      error:
+                        previewErr instanceof Error
+                          ? previewErr.message
+                          : 'Acción bloqueada por seguridad.',
+                    },
+                  },
+                });
+                continue;
+              }
+            }
+
+            toolsUsed.push(fnName);
+            await updateBotStatus(
+              botsDir,
+              botSlug,
+              'working',
+              toolEntry.statusLabel(fnArgs),
+              Math.min(84, 38 + step * 14)
+            );
+            let result: Record<string, unknown>;
+            try {
+              result = await toolEntry.execute(fnArgs, toolCtx);
+            } catch (execErr) {
+              result = {
+                ok: false,
+                error: execErr instanceof Error ? execErr.message : 'Error ejecutando herramienta.',
+              };
+            }
+            responseParts.push({
+              functionResponse: {
+                name: fnName,
+                response: result,
+              },
+            });
+          }
+
+          if (pendingAction) break;
+          contents.push({ role: 'user', parts: responseParts });
+          continue;
+        }
+
+        finalReply =
+          response.text?.trim() ||
+          parts
+            .map((p) => p.text ?? '')
+            .join('')
+            .trim();
+        break;
+      }
+    }
+
+    if (!suggestedConnector && !pendingAction) {
+      suggestedConnector = detectDisconnectedConnectorMention(
+        userMessage,
+        suite.disconnectedCatalog
+      );
     }
 
     if (!finalReply) {
-      finalReply = 'Listo, ya procesé tu pedido.';
+      finalReply = pendingAction
+        ? 'Revisá el resumen acá abajo y confirmá si querés ejecutar la acción.'
+        : 'Listo, ya procesé tu pedido.';
     }
 
-    await updateBotStatus(
-      botsDir,
-      botSlug,
-      'done',
-      attachments.length > 0
-        ? `Listo: ${attachments[attachments.length - 1].fileName}`
-        : 'Respuesta enviada',
-      100
-    );
+    if (pendingAction) {
+      await updateBotStatus(
+        botsDir,
+        botSlug,
+        'waiting_approval',
+        `Esperando confirmación: ${pendingAction.connectorName}`,
+        50
+      );
+    } else {
+      await updateBotStatus(
+        botsDir,
+        botSlug,
+        'done',
+        attachments.length > 0
+          ? `Listo: ${attachments[attachments.length - 1].fileName}`
+          : 'Respuesta enviada',
+        100
+      );
 
-    // Volver suavemente a idle después de 6 segundos
-    setTimeout(() => {
-      void updateBotStatus(botsDir, botSlug, 'idle', 'En espera de instrucciones', 0);
-    }, 6000);
+      setTimeout(() => {
+        void updateBotStatus(botsDir, botSlug, 'idle', 'En espera de instrucciones', 0);
+      }, 6000);
+    }
 
-    return { botName, reply: finalReply, attachments, toolsUsed, usedModel: activeModel };
+    return {
+      botName,
+      reply: finalReply,
+      attachments,
+      toolsUsed,
+      citations: dedupeCitations(rawCitations),
+      pendingAction,
+      suggestedConnector,
+      usedModel: activeModel,
+    };
   } catch (err) {
     await updateBotStatus(botsDir, botSlug, 'idle', 'Listo para reintentar', 0);
     throw err;
@@ -1045,6 +1616,13 @@ function contentTypeForExt(ext: string): string {
       return 'text/plain; charset=utf-8';
     case '.html':
       return 'text/html; charset=utf-8';
+    case '.png':
+      return 'image/png';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.webp':
+      return 'image/webp';
     default:
       return 'application/octet-stream';
   }
@@ -1247,7 +1825,356 @@ export async function handleChatApiRequest(
     return true;
   }
 
-  // 2b-bis. POST /api/voice/transcribe (Transcripción real de audio con Gemini 4 Hydrogen)
+  // ==========================================================================
+  // 2-CONECTORES: Gestión de Conectores y Cliente MCP (connectors.local.json)
+  // ==========================================================================
+
+  // GET /api/connectors
+  if (urlObj.pathname === '/api/connectors' && req.method === 'GET') {
+    const status = await listPublicConnectorsStatus(repoRoot);
+    sendJson(res, 200, { ok: true, connectors: status.connectors });
+    return true;
+  }
+
+  // GET /api/connectors/google-workspace/script (Código listo para script.google.com)
+  if (urlObj.pathname === '/api/connectors/google-workspace/script' && req.method === 'GET') {
+    const store = await loadConnectorsStore(repoRoot);
+    const current = store['google-workspace'];
+    const secret = current?.sharedSecret?.trim() || generateBridgeSecret();
+    if (!current?.sharedSecret) {
+      store['google-workspace'] = mergeConnectorUpdate(current, 'google-workspace', {
+        enabled: current?.enabled ?? false,
+        sharedSecret: secret,
+      });
+      await saveConnectorsStore(repoRoot, store);
+    }
+    const scriptCode = buildGoogleAppsScriptBridgeCode(secret);
+    sendJson(res, 200, {
+      ok: true,
+      sharedSecretPreview: maskSecret(secret),
+      scriptCode,
+    });
+    return true;
+  }
+
+  // POST /api/connectors (Crear MCP personalizado)
+  if (urlObj.pathname === '/api/connectors' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const rawName = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!rawName) {
+      sendJson(res, 400, { error: 'Escribí un nombre para el servidor MCP personalizado.' });
+      return true;
+    }
+    const baseSlug =
+      rawName
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 28) || 'mcp';
+    const store = await loadConnectorsStore(repoRoot);
+    let id = `custom-${baseSlug}`;
+    let n = 2;
+    while (store[id]) {
+      id = `custom-${baseSlug}-${n}`;
+      n += 1;
+    }
+    store[id] = mergeConnectorUpdate(undefined, id, {
+      ...body,
+      name: rawName,
+      isCustom: true,
+      mode: 'mcp',
+      enabled: true,
+    });
+    await saveConnectorsStore(repoRoot, store);
+    const status = await listPublicConnectorsStatus(repoRoot);
+    sendJson(res, 201, {
+      ok: true,
+      connectorId: id,
+      connectors: status.connectors,
+    });
+    return true;
+  }
+
+  // POST /api/connectors/:id/test
+  if (
+    urlObj.pathname.startsWith('/api/connectors/') &&
+    urlObj.pathname.endsWith('/test') &&
+    req.method === 'POST'
+  ) {
+    const id = decodeURIComponent(
+      urlObj.pathname.slice('/api/connectors/'.length, -'/test'.length)
+    ).trim();
+    const body = await readJsonBody(req);
+    const store = await loadConnectorsStore(repoRoot);
+    const baseEntry = getEffectiveConnectorEntry(id, store);
+    const merged = mergeConnectorUpdate(baseEntry, id, { ...body, enabled: true });
+
+    if (merged.isCustom || merged.mode === 'mcp') {
+      if (!merged.mcp) {
+        sendJson(res, 400, { ok: false, message: 'Configurá los datos del servidor MCP primero.' });
+        return true;
+      }
+      const resTest = await testMcpServerConnection(
+        id,
+        merged.name || id,
+        merged.mcp
+      );
+      sendJson(res, 200, resTest);
+      return true;
+    }
+
+    const resDirect = await testDirectConnectorConnection(id, merged);
+    sendJson(res, 200, resDirect);
+    return true;
+  }
+
+  // PUT / DELETE /api/connectors/:id
+  if (
+    urlObj.pathname.startsWith('/api/connectors/') &&
+    !urlObj.pathname.endsWith('/test') &&
+    urlObj.pathname !== '/api/connectors/google-workspace/script' &&
+    (req.method === 'PUT' || req.method === 'DELETE')
+  ) {
+    const id = decodeURIComponent(urlObj.pathname.slice('/api/connectors/'.length)).trim();
+    if (!/^[a-z0-9-_]+$/i.test(id)) {
+      sendJson(res, 400, { error: 'ID de conector inválido.' });
+      return true;
+    }
+    const store = await loadConnectorsStore(repoRoot);
+    await invalidateMcpSession(id);
+
+    if (req.method === 'DELETE') {
+      const meta = CATALOG_CONNECTORS.find((c) => c.id === id);
+      if (meta) {
+        store[id] = {
+          id,
+          name: meta.name,
+          enabled: false,
+          mode: meta.defaultMode,
+          ...(meta.defaultMcpUrl
+            ? { mcp: { transport: 'http', url: meta.defaultMcpUrl } }
+            : {}),
+          updatedAt: nowIso(),
+        };
+      } else {
+        delete store[id];
+      }
+      await saveConnectorsStore(repoRoot, store);
+      const status = await listPublicConnectorsStatus(repoRoot);
+      sendJson(res, 200, { ok: true, connectors: status.connectors });
+      return true;
+    }
+
+    const body = await readJsonBody(req);
+    const current = getEffectiveConnectorEntry(id, store);
+    store[id] = mergeConnectorUpdate(current, id, body);
+    await saveConnectorsStore(repoRoot, store);
+    const status = await listPublicConnectorsStatus(repoRoot);
+    sendJson(res, 200, { ok: true, connectors: status.connectors });
+    return true;
+  }
+
+  // ==========================================================================
+  // 2-CONFIRMACIÓN VISUAL: POST /api/chat/confirm-action
+  // ==========================================================================
+  if (urlObj.pathname === '/api/chat/confirm-action' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const botSlug = typeof body.botSlug === 'string' ? body.botSlug.trim() : '';
+    const actionId = typeof body.actionId === 'string' ? body.actionId.trim() : '';
+    const decision = body.decision === 'confirm' ? 'confirm' : 'cancel';
+    const teamId = typeof body.teamId === 'string' ? body.teamId.trim() : '';
+
+    if (!/^[a-z0-9-_]+$/i.test(botSlug) || !actionId) {
+      sendJson(res, 400, { error: 'botSlug y actionId son obligatorios.' });
+      return true;
+    }
+
+    const storedAction = await getPendingActionForBot(botsDir, botSlug, actionId);
+    if (!storedAction) {
+      sendJson(res, 404, { error: 'La acción pendiente ya no existe o expiró.' });
+      return true;
+    }
+    if (storedAction.status !== 'pending') {
+      sendJson(res, 400, { error: `Esta acción ya fue procesada (${storedAction.status}).` });
+      return true;
+    }
+
+    const effectiveTeam = teamId || storedAction.teamId || '';
+    const historyPath = effectiveTeam
+      ? await resolveTeamHistoryPath(repoRoot, botsDir, effectiveTeam)
+      : path.join(botsDir, botSlug, 'chat_history.json');
+    const existingHistory = await readHistoryFile(historyPath);
+
+    if (decision === 'cancel') {
+      const updatedAction = await updatePendingActionStatus(
+        botsDir,
+        botSlug,
+        actionId,
+        'cancelled',
+        'Cancelado por el usuario sin realizar cambios.'
+      );
+      const patchedHistory = existingHistory.map((m) =>
+        m.pendingAction?.actionId === actionId && updatedAction
+          ? { ...m, pendingAction: updatedAction }
+          : m
+      );
+      await writeHistoryFile(historyPath, patchedHistory);
+      await updateBotStatus(botsDir, botSlug, 'idle', 'Acción cancelada', 0);
+      sendJson(res, 200, {
+        ok: true,
+        status: 'cancelled',
+        pendingAction: updatedAction,
+      });
+      return true;
+    }
+
+    // Ejecutar acción aprobada por el usuario
+    const { apiKey, model } = await getGeminiConfig(repoRoot, req);
+    const suite = await buildTurnToolSuite({ repoRoot, botsDir, botSlug });
+    const toolEntry = suite.toolsMap.get(storedAction.toolName);
+    if (!toolEntry) {
+      const failedAction = await updatePendingActionStatus(
+        botsDir,
+        botSlug,
+        actionId,
+        'failed',
+        'El conector o herramienta ya no está habilitado.'
+      );
+      await updateBotStatus(botsDir, botSlug, 'idle', 'En espera de instrucciones', 0);
+      sendJson(res, 400, {
+        error: 'La herramienta asociada ya no está activa. Revisá Ajustes → Conectores.',
+        pendingAction: failedAction,
+      });
+      return true;
+    }
+
+    const attachments: ChatAttachment[] = [];
+    await updateBotStatus(
+      botsDir,
+      botSlug,
+      'working',
+      toolEntry.statusLabel(storedAction.args),
+      65
+    );
+
+    let toolOutput: Record<string, unknown>;
+    try {
+      toolOutput = await toolEntry.execute(storedAction.args, {
+        repoRoot,
+        botsDir,
+        botSlug,
+        apiKey,
+        currentTurnImages: [],
+        onAttachment: (att) => attachments.push(att),
+        onSuggestedConnector: () => undefined,
+        onStatusUpdate: (lbl, prog) => updateBotStatus(botsDir, botSlug, 'working', lbl, prog),
+        executeLegacyWorkspaceTool: (tName, tArgs) =>
+          executeLegacyWorkspaceTool(repoRoot, botsDir, botSlug, tName, tArgs, attachments),
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Fallo al ejecutar la acción.';
+      const failed = await updatePendingActionStatus(botsDir, botSlug, actionId, 'failed', errMsg);
+      const patched = existingHistory.map((m) =>
+        m.pendingAction?.actionId === actionId && failed ? { ...m, pendingAction: failed } : m
+      );
+      await writeHistoryFile(historyPath, patched);
+      await updateBotStatus(botsDir, botSlug, 'idle', 'Listo para reintentar', 0);
+      sendJson(res, 500, { error: errMsg, pendingAction: failed });
+      return true;
+    }
+
+    const isSuccess = toolOutput.ok !== false;
+    const summaryText = isSuccess
+      ? 'Ejecutado correctamente tras tu confirmación.'
+      : String(toolOutput.error ?? 'La acción devolvió una advertencia.');
+
+    const updatedAction = await updatePendingActionStatus(
+      botsDir,
+      botSlug,
+      actionId,
+      isSuccess ? 'executed' : 'failed',
+      summaryText
+    );
+
+    const botName = await readBotDisplayName(botsDir, botSlug);
+    let followUpText = isSuccess
+      ? `¡Listo! Ya ejecuté **${storedAction.title}**.`
+      : `Hubo un inconveniente al ejecutar **${storedAction.title}**: ${summaryText}`;
+
+    if (apiKey) {
+      try {
+        const ai = new GoogleGenAI({ apiKey });
+        const { systemInstruction } = await readBotPromptContext(
+          botsDir,
+          botSlug,
+          suite.connectorsPromptSection
+        );
+        const { response } = await generateWithFallback(
+          ai,
+          model,
+          [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: [
+                    `El usuario acaba de CONFIRMAR la acción "${storedAction.title}" (${storedAction.toolName}) para su pedido original: "${storedAction.userMessage}".`,
+                    `Resultado real devuelto por la herramienta:\n${JSON.stringify(toolOutput, null, 2).slice(0, 6000)}`,
+                    'Confirmale en 1 a 3 líneas claras y naturales en español rioplatense qué se hizo exactamente (incluyendo rutas o links si los hay).',
+                  ].join('\n\n'),
+                },
+              ],
+            },
+          ],
+          { systemInstruction, maxOutputTokens: 700 }
+        );
+        if (response.text?.trim()) {
+          followUpText = response.text.trim();
+        }
+      } catch {
+        // Mantener mensaje de confirmación directo si Gemini no responde
+      }
+    }
+
+    const followUpMessage: StoredChatMessage = {
+      id: `msg-${Date.now()}-exec`,
+      role: 'assistant',
+      botSlug,
+      botName,
+      modelUsed: model,
+      text: followUpText,
+      attachments: attachments.length > 0 ? attachments : undefined,
+      toolsUsed: [storedAction.toolName],
+      timestamp: nowIso(),
+    };
+
+    const nextHistory = [
+      ...existingHistory.map((m) =>
+        m.pendingAction?.actionId === actionId && updatedAction
+          ? { ...m, pendingAction: updatedAction }
+          : m
+      ),
+      followUpMessage,
+    ];
+    await writeHistoryFile(historyPath, nextHistory);
+
+    await updateBotStatus(botsDir, botSlug, 'done', 'Acción confirmada y ejecutada', 100);
+    setTimeout(() => {
+      void updateBotStatus(botsDir, botSlug, 'idle', 'En espera de instrucciones', 0);
+    }, 5000);
+
+    sendJson(res, 200, {
+      ok: true,
+      status: updatedAction?.status ?? 'executed',
+      pendingAction: updatedAction,
+      followUpMessage,
+    });
+    return true;
+  }
+
+  // 2b-bis. POST /api/voice/transcribe (Transcripción real de audio con Gemini)
   if (urlObj.pathname === '/api/voice/transcribe' && req.method === 'POST') {
     const body = await readJsonBody(req);
     const cfg = await getGeminiConfig(repoRoot, req);
@@ -1519,6 +2446,7 @@ export async function handleChatApiRequest(
     urlObj.pathname.startsWith('/api/chat/') &&
     urlObj.pathname !== '/api/chat/history' &&
     urlObj.pathname !== '/api/chat/team' &&
+    urlObj.pathname !== '/api/chat/confirm-action' &&
     req.method === 'DELETE'
   ) {
     const botSlug = decodeURIComponent(urlObj.pathname.replace('/api/chat/', '')).trim();
@@ -1536,7 +2464,7 @@ export async function handleChatApiRequest(
     return true;
   }
 
-  // 3c. DELETE /api/team-chat/:teamId (Borrado real de chat de equipo en disco)
+  // 3c. DELETE /api/team-chat/:teamId
   if (urlObj.pathname.startsWith('/api/team-chat/') && req.method === 'DELETE') {
     const teamId = decodeURIComponent(urlObj.pathname.replace('/api/team-chat/', '')).trim();
     if (!/^[a-z0-9-_]+$/i.test(teamId)) {
@@ -1596,6 +2524,7 @@ export async function handleChatApiRequest(
       userMessage: message,
       history: existingHistory,
       extraParts: prepared.parts,
+      currentTurnImages: prepared.imageInputs,
       req,
     });
 
@@ -1615,6 +2544,9 @@ export async function handleChatApiRequest(
       text: result.reply,
       attachments: result.attachments,
       toolsUsed: result.toolsUsed,
+      ...(result.citations.length > 0 ? { citations: result.citations } : {}),
+      ...(result.pendingAction ? { pendingAction: result.pendingAction } : {}),
+      ...(result.suggestedConnector ? { suggestedConnector: result.suggestedConnector } : {}),
       timestamp: nowIso(),
     };
 
@@ -1626,13 +2558,16 @@ export async function handleChatApiRequest(
       modelUsed: result.usedModel,
       attachments: result.attachments,
       toolsUsed: result.toolsUsed,
+      citations: result.citations,
+      pendingAction: result.pendingAction,
+      suggestedConnector: result.suggestedConnector,
       message: botEntry,
       userMessage: userEntry,
     });
     return true;
   }
 
-  // 5. POST /api/team-chat y alias POST /api/chat/team (Equipos Dinámicos encadenados en vivo)
+  // 5. POST /api/team-chat y alias POST /api/chat/team
   if (
     (urlObj.pathname === '/api/team-chat' || urlObj.pathname === '/api/chat/team') &&
     req.method === 'POST'
@@ -1654,11 +2589,16 @@ export async function handleChatApiRequest(
 
     const teams = await loadTeams(repoRoot);
     const team = teams.find((t) => t.id === requestedTeamId) ?? teams[0];
+    const effectiveTeamId = team?.id ?? DEFAULT_TEAM_ID;
     const memberSlugs = team?.memberSlugs?.length ? team.memberSlugs : ['raul', 'jose'];
-    const historyPath = await resolveTeamHistoryPath(repoRoot, botsDir, team?.id ?? DEFAULT_TEAM_ID);
+    const historyPath = await resolveTeamHistoryPath(repoRoot, botsDir, effectiveTeamId);
     const existingHistory = await readHistoryFile(historyPath);
     const teamsRoot = path.join(repoRoot, 'teams');
-    const uploadDir = path.resolve(teamsRoot, (team?.id ?? DEFAULT_TEAM_ID).replace(/[^a-z0-9-_]/gi, ''), '_adjuntos');
+    const uploadDir = path.resolve(
+      teamsRoot,
+      effectiveTeamId.replace(/[^a-z0-9-_]/gi, ''),
+      '_adjuntos'
+    );
     if (!isInsideDir(teamsRoot, uploadDir)) {
       sendJson(res, 403, { error: 'Ruta fuera de teams/' });
       return true;
@@ -1707,6 +2647,8 @@ export async function handleChatApiRequest(
           history: existingHistory,
           defaultNotifyTo: onlyRaul ? undefined : 'jose',
           extraParts,
+          currentTurnImages: prepared.imageInputs,
+          teamId: effectiveTeamId,
           req,
         });
 
@@ -1719,6 +2661,11 @@ export async function handleChatApiRequest(
           text: raulResult.reply,
           attachments: raulResult.attachments,
           toolsUsed: raulResult.toolsUsed,
+          ...(raulResult.citations.length > 0 ? { citations: raulResult.citations } : {}),
+          ...(raulResult.pendingAction ? { pendingAction: raulResult.pendingAction } : {}),
+          ...(raulResult.suggestedConnector
+            ? { suggestedConnector: raulResult.suggestedConnector }
+            : {}),
           timestamp: nowIso(),
         });
       }
@@ -1736,6 +2683,8 @@ export async function handleChatApiRequest(
           userMessage: `${message}${raulContext}`,
           history: [...existingHistory, ...newBotEntries],
           extraParts,
+          currentTurnImages: prepared.imageInputs,
+          teamId: effectiveTeamId,
           req,
         });
 
@@ -1748,11 +2697,15 @@ export async function handleChatApiRequest(
           text: joseResult.reply,
           attachments: joseResult.attachments,
           toolsUsed: joseResult.toolsUsed,
+          ...(joseResult.citations.length > 0 ? { citations: joseResult.citations } : {}),
+          ...(joseResult.pendingAction ? { pendingAction: joseResult.pendingAction } : {}),
+          ...(joseResult.suggestedConnector
+            ? { suggestedConnector: joseResult.suggestedConnector }
+            : {}),
           timestamp: nowIso(),
         });
       }
     } else {
-      // Orquestación encadenada para cualquier equipo dinámico de 2 o más bots
       const memberMeta = await Promise.all(
         memberSlugs.map(async (slug) => ({
           slug,
@@ -1795,7 +2748,7 @@ export async function handleChatApiRequest(
               ? message.length > 120
                 ? `${message.slice(0, 118)}…`
                 : message
-              : `Contexto transferido en equipo "${team.name}" para continuar la tarea.`,
+              : `Contexto transferido en equipo "${team?.name ?? effectiveTeamId}" para continuar la tarea.`,
         });
 
         const priorContributions =
@@ -1806,8 +2759,8 @@ export async function handleChatApiRequest(
             : '';
 
         const handoffInstruction = nextMember
-          ? `\nEstás trabajando en el equipo "${team.name}" junto a: ${rosterText}.${routingNote}\nEnfocate en tu parte de la especialidad y dejá contexto claro para que ${nextMember.name} continúe a continuación.`
-          : `\nEstás trabajando en el equipo "${team.name}" junto a: ${rosterText}.${routingNote}\nIntegrá tu aporte con lo que respondieron tus compañeros arriba sin repetir lo que ya dijeron, entregando valor concreto desde tu especialidad.`;
+          ? `\nEstás trabajando en el equipo "${team?.name ?? effectiveTeamId}" junto a: ${rosterText}.${routingNote}\nEnfocate en tu parte de la especialidad y dejá contexto claro para que ${nextMember.name} continúe a continuación.`
+          : `\nEstás trabajando en el equipo "${team?.name ?? effectiveTeamId}" junto a: ${rosterText}.${routingNote}\nIntegrá tu aporte con lo que respondieron tus compañeros arriba sin repetir lo que ya dijeron, entregando valor concreto desde tu especialidad.`;
 
         const turnResult = await runBotTurn({
           repoRoot,
@@ -1816,7 +2769,9 @@ export async function handleChatApiRequest(
           userMessage: `${message}${priorContributions}\n${handoffInstruction}`,
           history: [...existingHistory, ...newBotEntries],
           extraParts,
+          currentTurnImages: prepared.imageInputs,
           defaultNotifyTo: nextMember?.slug,
+          teamId: effectiveTeamId,
           req,
         });
 
@@ -1829,8 +2784,18 @@ export async function handleChatApiRequest(
           text: turnResult.reply,
           attachments: turnResult.attachments,
           toolsUsed: turnResult.toolsUsed,
+          ...(turnResult.citations.length > 0 ? { citations: turnResult.citations } : {}),
+          ...(turnResult.pendingAction ? { pendingAction: turnResult.pendingAction } : {}),
+          ...(turnResult.suggestedConnector
+            ? { suggestedConnector: turnResult.suggestedConnector }
+            : {}),
           timestamp: nowIso(),
         });
+
+        // Si un integrante frenó pidiendo confirmación visual al usuario, pausar el turno del equipo
+        if (turnResult.pendingAction) {
+          break;
+        }
       }
     }
 
@@ -1838,12 +2803,12 @@ export async function handleChatApiRequest(
     sendJson(res, 200, {
       messages: newBotEntries,
       userMessage: userEntry,
-      teamId: team?.id ?? DEFAULT_TEAM_ID,
+      teamId: effectiveTeamId,
     });
     return true;
   }
 
-  // 6. GET /api/files/:botSlug/:filename (descarga directa)
+  // 6. GET /api/files/:botSlug/:filename (descarga directa o vista inline para imágenes)
   if (urlObj.pathname.startsWith('/api/files/') && req.method === 'GET') {
     const parts = urlObj.pathname.replace('/api/files/', '').split('/').filter(Boolean);
     if (parts.length !== 2) {
@@ -1852,7 +2817,12 @@ export async function handleChatApiRequest(
     }
     const botSlug = decodeURIComponent(parts[0]);
     const fileName = decodeURIComponent(parts[1]);
-    if (!/^[a-z0-9-_]+$/i.test(botSlug) || fileName.includes('..') || fileName.includes('/') || fileName.includes('\\')) {
+    if (
+      !/^[a-z0-9-_]+$/i.test(botSlug) ||
+      fileName.includes('..') ||
+      fileName.includes('/') ||
+      fileName.includes('\\')
+    ) {
       sendJson(res, 403, { error: 'Acceso denegado.' });
       return true;
     }
@@ -1866,9 +2836,13 @@ export async function handleChatApiRequest(
 
     const bytes = await fs.readFile(filePath);
     const ext = path.extname(fileName);
+    const inline = urlObj.searchParams.get('inline') === '1';
     res.statusCode = 200;
     res.setHeader('Content-Type', contentTypeForExt(ext));
-    res.setHeader('Content-Disposition', `attachment; filename="${fileName.replace(/"/g, '')}"`);
+    res.setHeader(
+      'Content-Disposition',
+      `${inline ? 'inline' : 'attachment'}; filename="${fileName.replace(/"/g, '')}"`
+    );
     res.end(bytes);
     return true;
   }

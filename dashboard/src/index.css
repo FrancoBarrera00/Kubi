@@ -8234,10 +8234,12 @@ body,
    ========================================================================== */
 .modal-panel.kubo-studio-modal {
   width: min(768px, 100%);
+  height: min(88vh, 636px);
   min-height: 496px;
-  max-height: min(88vh, 620px);
+  max-height: min(88vh, 636px);
   display: grid;
   grid-template-columns: 40% 60%;
+  grid-template-rows: minmax(0, 1fr);
   border-radius: 20px;
   background: #0d111b;
   border: 1px solid rgba(148, 163, 184, 0.18);
@@ -8365,7 +8367,7 @@ body,
 
 .kubo-studio-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
   margin: 0 22px 4px;
   padding: 4px;
@@ -9430,4 +9432,1103 @@ body,
   background: rgba(255, 255, 255, 0.92);
   border-color: rgba(15, 23, 42, 0.12);
   box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
+}
+
+
+/* ============================================================================
+   MOTOR UNIVERSAL DE HERRAMIENTAS + CLIENTE MCP + CONTROLES 3D INVISIBLES
+   ============================================================================ */
+
+/* --- 1. Controles de Baile y Movimientos 100% Invisibles (Escenario B) --- */
+
+.kubo-header-anim-btn,
+.kubo-undock-btn {
+  pointer-events: none;
+  transition:
+    opacity 0.22s ease,
+    transform 0.18s ease,
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.kubo-header-stage-shell:not(.is-performing-or-moving):hover .kubo-header-anim-btn,
+.kubo-header-stage-shell:not(.is-performing-or-moving) .kubo-header-anim-btn:focus-visible,
+.kubo-header-stage-shell:not(.is-performing-or-moving) .kubo-header-anim-btn.is-active {
+  opacity: 0.92;
+  pointer-events: auto;
+}
+
+.kubo-header-stage-shell:not(.is-performing-or-moving):hover .kubo-undock-btn,
+.kubo-header-stage-shell:not(.is-performing-or-moving) .kubo-undock-btn:focus-visible {
+  opacity: 0.92;
+  pointer-events: auto;
+}
+
+/* Invisible automáticamente mientras el Kubi baila, ejecuta una reacción o se gira/mueve */
+.kubo-header-stage-shell.is-performing-or-moving .kubo-header-anim-btn,
+.kubo-header-stage-shell.is-performing-or-moving .kubo-undock-btn,
+.kubo-header-stage-shell.is-performing-or-moving .kubo-header-anim-popover {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transform: scale(0.92);
+}
+
+/* Disparador minimalista en esquina para Compañero Libre (cero filas fijas abajo) */
+.kubo-companion-trigger-btn {
+  position: absolute;
+  top: 10px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.92);
+  transition:
+    opacity 0.22s ease,
+    transform 0.18s ease,
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+  z-index: 8;
+}
+
+.kubo-companion-trigger-btn.on-right {
+  right: 8px;
+}
+
+.kubo-companion-trigger-btn.on-left {
+  left: 8px;
+}
+
+.kubo-companion-node:not(.is-performing-or-moving):hover .kubo-companion-trigger-btn,
+.kubo-companion-node:not(.is-performing-or-moving) .kubo-companion-trigger-btn:focus-visible,
+.kubo-companion-node:not(.is-performing-or-moving) .kubo-companion-trigger-btn.is-active {
+  opacity: 0.9;
+  pointer-events: auto;
+  transform: scale(1);
+}
+
+.kubo-companion-trigger-btn:hover {
+  background: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.24);
+  border-color: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.55);
+  color: #ffffff;
+  transform: scale(1.07);
+}
+
+.kubo-companion-popover {
+  position: absolute;
+  top: 38px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+  z-index: 30;
+  min-width: 174px;
+  transition: opacity 0.2s ease, transform 0.18s ease;
+}
+
+.kubo-companion-popover.align-left {
+  left: 8px;
+}
+
+.kubo-companion-popover.align-right {
+  right: 8px;
+}
+
+.kubo-companion-popover .kubo-anim-pill {
+  justify-content: flex-start;
+  padding: 5px 8px;
+}
+
+.kubo-anim-pill.is-dock-pill {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.kubo-companion-node.is-performing-or-moving .kubo-companion-trigger-btn,
+.kubo-companion-node.is-performing-or-moving .kubo-companion-popover,
+.kubo-companion-node.is-performing-or-moving:not(.is-moving) .kubo-companion-base-pill {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+[data-theme="light"] .kubo-companion-trigger-btn {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #475569;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="light"] .kubo-companion-trigger-btn:hover {
+  background: #ffffff;
+  border-color: rgba(var(--bot-accent-rgb, 2, 132, 199), 0.55);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-companion-popover {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.14);
+}
+
+/* --- 2. Modal de Ajustes → Conectores y Cliente MCP --- */
+
+.kubo-settings-modal-wide {
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.kubo-settings-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 20px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.kubo-settings-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.kubo-settings-tab:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+}
+
+.kubo-settings-tab.is-active {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.36);
+  color: #f8fafc;
+}
+
+.kubo-settings-pill.ok {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
+.kubo-connectors-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: calc(86vh - 132px);
+}
+
+.kubo-connectors-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kubo-connectors-privacy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.kubo-connectors-privacy code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #cbd5e1;
+  font-size: 11px;
+}
+
+.kubo-add-mcp-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  background: rgba(56, 189, 248, 0.13);
+  color: #7dd3fc;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.kubo-add-mcp-btn:hover {
+  background: rgba(56, 189, 248, 0.22);
+  color: #ffffff;
+}
+
+.kubo-custom-mcp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 13px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.kubo-custom-mcp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: #f1f5f9;
+}
+
+.kubo-custom-mcp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .kubo-custom-mcp-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.kubo-connectors-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px 12px;
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.kubo-connectors-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kubo-connector-card {
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(15, 23, 42, 0.48);
+  overflow: hidden;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.kubo-connector-card.is-connected {
+  border-color: rgba(16, 185, 129, 0.28);
+}
+
+.kubo-connector-card.is-open {
+  background: rgba(15, 23, 42, 0.76);
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.kubo-connector-summary {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: transparent;
+  border: none;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+
+.kubo-connector-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.kubo-connector-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kubo-connector-title-line strong {
+  font-size: 13.5px;
+  color: #f8fafc;
+}
+
+.kubo-connector-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #cbd5e1;
+}
+
+.kubo-connector-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #94a3b8;
+}
+
+.kubo-connector-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  color: #94a3b8;
+}
+
+.kubo-conn-status-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.kubo-conn-status-pill.connected {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.36);
+  color: #6ee7b7;
+}
+
+.kubo-conn-status-pill.disconnected {
+  background: rgba(100, 116, 139, 0.15);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  color: #94a3b8;
+}
+
+.kubo-connector-details {
+  padding: 0 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  padding-top: 12px;
+}
+
+.kubo-connector-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kubo-mode-chip {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #94a3b8;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.kubo-mode-chip.is-active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #f8fafc;
+}
+
+.kubo-connector-helper {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cbd5e1;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  padding: 8px 10px;
+  border-radius: 9px;
+}
+
+.kubo-gws-easy-box,
+.kubo-mcp-fields-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kubo-gws-script-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kubo-criollo-guide {
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 7px 10px;
+}
+
+.kubo-criollo-guide-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #cbd5e1;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.kubo-criollo-guide-toggle span {
+  flex: 1;
+  text-align: left;
+}
+
+.kubo-criollo-steps {
+  margin: 8px 0 2px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+
+.kubo-connector-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.kubo-disconnect-btn {
+  color: #fca5a5 !important;
+  border-color: rgba(244, 63, 94, 0.3) !important;
+}
+
+/* --- 3. Pestaña Permisos por Kubi en CreateBotModal --- */
+
+.kubo-perms-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.kubo-perms-intro {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #94a3b8;
+}
+
+.kubo-perms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.kubo-perm-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  cursor: pointer;
+}
+
+.kubo-perm-toggle-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--studio-accent, #06b6d4);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.kubo-perm-texts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kubo-perm-texts strong {
+  font-size: 12.5px;
+  color: #f1f5f9;
+}
+
+.kubo-perm-texts span {
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+.kubo-perms-connectors-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.kubo-perms-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.kubo-perms-chips-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.kubo-perm-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 11.5px;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.kubo-perm-chip.is-blocked {
+  opacity: 0.55;
+}
+
+.kubo-perm-chip span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kubo-perm-chip small {
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+/* --- 4. Tarjetas en el Chat (Confirmación Visual, Nano Banana, Fuentes, Conectores) --- */
+
+.kubo-citations-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.kubo-citations-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+.kubo-citation-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(56, 189, 248, 0.08);
+  color: #7dd3fc;
+  font-size: 11px;
+  text-decoration: none;
+  max-width: 220px;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.kubo-citation-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kubo-citation-chip:hover {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #ffffff;
+}
+
+.kubo-connector-cta-row {
+  margin-top: 10px;
+}
+
+.kubo-open-connectors-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(var(--bot-accent-rgb, 56, 189, 248), 0.45);
+  background: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.14);
+  color: #f8fafc;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease, border-color 0.15s ease;
+}
+
+.kubo-open-connectors-btn:hover {
+  background: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.25);
+  border-color: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.7);
+  transform: translateY(-1px);
+}
+
+.kubo-confirm-action-card {
+  margin-top: 12px;
+  padding: 13px 15px;
+  border-radius: 14px;
+  border: 1px solid rgba(245, 158, 11, 0.36);
+  background: rgba(15, 23, 42, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kubo-confirm-action-card.status-executed {
+  border-color: rgba(16, 185, 129, 0.36);
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.kubo-confirm-action-card.status-cancelled {
+  border-color: rgba(148, 163, 184, 0.22);
+  opacity: 0.78;
+}
+
+.kubo-confirm-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kubo-confirm-card-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #fcd34d;
+}
+
+.status-executed .kubo-confirm-card-badge {
+  color: #6ee7b7;
+}
+
+.kubo-confirm-state-tag {
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+}
+
+.kubo-confirm-state-tag.executed {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
+.kubo-confirm-state-tag.cancelled,
+.kubo-confirm-state-tag.failed {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
+.kubo-confirm-card-title {
+  font-size: 13.5px;
+  color: #f8fafc;
+}
+
+.kubo-confirm-card-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+
+.kubo-confirm-safety-note,
+.kubo-confirm-result-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+.kubo-confirm-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.kubo-confirm-cancel-btn {
+  padding: 6px 13px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.kubo-confirm-cancel-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.kubo-confirm-approve-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 9px;
+  border: 1px solid rgba(16, 185, 129, 0.55);
+  background: #10b981;
+  color: #052e16;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 0.14s ease, transform 0.12s ease;
+}
+
+.kubo-confirm-approve-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.kubo-image-deliverable-card {
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(15, 23, 42, 0.6);
+  max-width: 440px;
+}
+
+.kubo-image-deliverable-frame {
+  width: 100%;
+  background: rgba(0, 0, 0, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.kubo-image-deliverable-frame img {
+  display: block;
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+}
+
+.kubo-image-deliverable-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+/* --- 5. Adaptación Modo Claro (Blanco Estudio) --- */
+
+[data-theme="light"] .kubo-settings-tabs {
+  border-bottom-color: rgba(15, 23, 42, 0.09);
+}
+
+[data-theme="light"] .kubo-settings-tab {
+  color: #64748b;
+}
+
+[data-theme="light"] .kubo-settings-tab:hover {
+  background: rgba(15, 23, 42, 0.05);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-settings-tab.is-active {
+  background: rgba(2, 132, 199, 0.1);
+  border-color: rgba(2, 132, 199, 0.35);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-settings-pill.ok {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+[data-theme="light"] .kubo-connectors-privacy {
+  color: #475569;
+}
+
+[data-theme="light"] .kubo-connectors-privacy code {
+  background: rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-add-mcp-btn {
+  background: rgba(2, 132, 199, 0.1);
+  border-color: rgba(2, 132, 199, 0.35);
+  color: #0369a1;
+}
+
+[data-theme="light"] .kubo-custom-mcp-card,
+[data-theme="light"] .kubo-connector-card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+[data-theme="light"] .kubo-connector-card.is-open {
+  background: #f8fafc;
+  border-color: rgba(2, 132, 199, 0.35);
+}
+
+[data-theme="light"] .kubo-custom-mcp-head,
+[data-theme="light"] .kubo-connector-title-line strong,
+[data-theme="light"] .kubo-perm-texts strong,
+[data-theme="light"] .kubo-confirm-card-title {
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-connector-badge {
+  background: rgba(15, 23, 42, 0.06);
+  color: #334155;
+}
+
+[data-theme="light"] .kubo-connector-desc,
+[data-theme="light"] .kubo-perms-intro,
+[data-theme="light"] .kubo-perm-texts span {
+  color: #475569;
+}
+
+[data-theme="light"] .kubo-conn-status-pill.connected {
+  background: rgba(16, 185, 129, 0.13);
+  color: #047857;
+}
+
+[data-theme="light"] .kubo-conn-status-pill.disconnected {
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.11);
+  color: #64748b;
+}
+
+[data-theme="light"] .kubo-connector-details {
+  border-top-color: rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="light"] .kubo-mode-chip {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.11);
+  color: #475569;
+}
+
+[data-theme="light"] .kubo-mode-chip.is-active {
+  background: rgba(2, 132, 199, 0.12);
+  border-color: rgba(2, 132, 199, 0.42);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-connector-helper,
+[data-theme="light"] .kubo-criollo-guide {
+  background: rgba(15, 23, 42, 0.035);
+  border-color: rgba(15, 23, 42, 0.09);
+  color: #334155;
+}
+
+[data-theme="light"] .kubo-criollo-guide-toggle,
+[data-theme="light"] .kubo-criollo-steps {
+  color: #334155;
+}
+
+[data-theme="light"] .kubo-disconnect-btn {
+  color: #be123c !important;
+}
+
+[data-theme="light"] .kubo-perm-toggle-row,
+[data-theme="light"] .kubo-perm-chip {
+  background: rgba(15, 23, 42, 0.03);
+  border-color: rgba(15, 23, 42, 0.09);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-citation-chip {
+  background: rgba(2, 132, 199, 0.08);
+  border-color: rgba(2, 132, 199, 0.26);
+  color: #0369a1;
+}
+
+[data-theme="light"] .kubo-citation-chip:hover {
+  background: rgba(2, 132, 199, 0.15);
+  color: #0c4a6e;
+}
+
+[data-theme="light"] .kubo-open-connectors-btn {
+  background: rgba(var(--bot-accent-rgb, 2, 132, 199), 0.12);
+  border-color: rgba(var(--bot-accent-rgb, 2, 132, 199), 0.42);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-confirm-action-card {
+  background: #fffbeb;
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+[data-theme="light"] .kubo-confirm-action-card.status-executed {
+  background: #ecfdf5;
+  border-color: rgba(5, 150, 105, 0.35);
+}
+
+[data-theme="light"] .kubo-confirm-card-badge,
+[data-theme="light"] .kubo-confirm-state-tag {
+  color: #b45309;
+}
+
+[data-theme="light"] .status-executed .kubo-confirm-card-badge,
+[data-theme="light"] .kubo-confirm-state-tag.executed {
+  color: #047857;
+}
+
+[data-theme="light"] .kubo-confirm-card-list {
+  color: #334155;
+}
+
+[data-theme="light"] .kubo-confirm-cancel-btn {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.16);
+  color: #334155;
+}
+
+[data-theme="light"] .kubo-image-deliverable-card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.11);
+}
+
+
+/* --- 6. Pulido compacto de íconos de Apps, encabezados y Modo Claro en Conectores --- */
+
+.kubo-app-icon-badge {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.kubo-app-icon-badge.is-compact {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+
+.kubo-connector-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.kubo-connector-summary {
+  padding: 10px 13px;
+}
+
+.kubo-connector-desc {
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kubo-perm-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.kubo-perm-toggle-row {
+  padding: 7px 10px;
+}
+
+.kubo-perm-chip small.is-on {
+  color: #10b981;
+  font-weight: 650;
+}
+
+.kubo-settings-modal-wide .kubo-connectors-body {
+  padding: 14px 20px 18px;
+}
+
+[data-theme="light"] .kubo-settings-modal-wide .field-group input,
+[data-theme="light"] .kubo-settings-modal-wide .field-group select,
+[data-theme="light"] .kubo-settings-modal-wide .field-group textarea {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-settings-modal-wide .field-group input::placeholder,
+[data-theme="light"] .kubo-settings-modal-wide .field-group textarea::placeholder {
+  color: #94a3b8;
+}
+
+[data-theme="light"] .kubo-settings-modal-wide .field-group input:focus,
+[data-theme="light"] .kubo-settings-modal-wide .field-group select:focus,
+[data-theme="light"] .kubo-settings-modal-wide .field-group textarea:focus {
+  border-color: #0284c7;
 }

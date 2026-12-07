@@ -38,6 +38,14 @@ export type ToyHeadAccessory =
   | 'retroAntenna'
   | 'leafSprout';
 
+export interface BotToolPermissions {
+  googleSearch?: boolean;
+  imageGeneration?: boolean;
+  localPc?: boolean;
+  webAndYoutube?: boolean;
+  disabledConnectors?: string[];
+}
+
 export interface BotStatus {
   state: BotState;
   currentTask: string;
@@ -71,6 +79,7 @@ export interface BotInfo {
   memoria: string;
   avatarUrl: string | null;
   workspaceFiles: WorkspaceFile[];
+  toolPermissions?: BotToolPermissions;
   status: BotStatus;
 }
 
@@ -104,6 +113,65 @@ export interface ChatAttachment {
   downloadUrl: string;
   relativePath: string;
   summary?: string;
+  mimeType?: string;
+}
+
+export interface ChatCitation {
+  title: string;
+  url: string;
+}
+
+export interface SuggestedConnectorRef {
+  id: string;
+  name: string;
+}
+
+export interface PendingActionCardData {
+  actionId: string;
+  botSlug: string;
+  toolName: string;
+  connectorId?: string;
+  connectorName: string;
+  title: string;
+  summaryLines: string[];
+  safetyNote?: string;
+  status: 'pending' | 'executed' | 'cancelled' | 'failed';
+  createdAt: string;
+  resolvedAt?: string;
+  resultSummary?: string;
+}
+
+export interface PublicConnectorStatus {
+  id: string;
+  name: string;
+  badge: string;
+  description: string;
+  isCustom: boolean;
+  enabled: boolean;
+  connected: boolean;
+  mode: 'easy' | 'mcp';
+  supportsMcpOverride: boolean;
+  defaultMcpUrl?: string;
+  defaultMcpStdioHint?: string;
+  stepsCriollo: [string, string, string];
+  hasAppsScriptTemplate?: boolean;
+  hasApiToken: boolean;
+  maskedApiToken?: string;
+  hasWebAppUrl: boolean;
+  maskedWebAppUrl?: string;
+  sharedSecretPreview?: string;
+  localPath?: string;
+  mcp?: {
+    transport: 'stdio' | 'http';
+    url?: string;
+    hasBearerToken: boolean;
+    maskedBearerToken?: string;
+    command?: string;
+    args?: string[];
+    envKeys?: string[];
+    headerKeys?: string[];
+  };
+  updatedAt?: string;
 }
 
 export interface UserUploadMeta {
@@ -122,6 +190,9 @@ export interface ChatMessage {
   attachments?: ChatAttachment[];
   uploads?: UserUploadMeta[];
   toolsUsed?: string[];
+  citations?: ChatCitation[];
+  pendingAction?: PendingActionCardData;
+  suggestedConnector?: SuggestedConnectorRef;
   timestamp: string;
 }
 

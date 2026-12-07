@@ -10,6 +10,8 @@ credentials.json
 **/credentials.json
 token.json
 **/token.json
+connectors.local.json
+**/connectors.local.json
 *.pem
 *.key
 
@@ -47,8 +49,11 @@ dashboard/node_modules/
 dashboard/dist/
 dashboard/.vite/
 
-# Manifiestos locales de deshacer del organizador de carpetas
+# Manifiestos locales de deshacer y acciones pendientes de confirmación
 .organizador_undo.json
+.kubi_move_undo.json
+**/.kubi_move_undo.json
+**/pending_actions.json
 
 # Archivos del sistema operativo y editores
 .DS_Store

@@ -25,6 +25,8 @@ interface HeaderBotStage3DProps {
   showContactShadow?: boolean;
   reactionSignal?: KuboReactionSignal | null;
   size?: number;
+  onDragStateChange?: (dragging: boolean) => void;
+  onQuickTap?: () => void;
 }
 
 interface StageRuntime {
@@ -52,6 +54,10 @@ interface StageRuntime {
   // Trackball 360° physics
   isDragging: boolean;
   activePointerId: number | null;
+  downPointerX: number;
+  downPointerY: number;
+  dragMovedPx: number;
+  notifiedDragStart: boolean;
   lastPointerX: number;
   lastPointerY: number;
   userQuat: THREE.Quaternion;
@@ -98,10 +104,16 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
   showContactShadow = false,
   reactionSignal = null,
   size = 104,
+  onDragStateChange,
+  onQuickTap,
 }: HeaderBotStage3DProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const runtimeRef = useRef<StageRuntime | null>(null);
   const [dragging, setDragging] = useState(false);
+  const onDragStateChangeRef = useRef(onDragStateChange);
+  const onQuickTapRef = useRef(onQuickTap);
+  onDragStateChangeRef.current = onDragStateChange;
+  onQuickTapRef.current = onQuickTap;
 
   const width = isTeam ? Math.round(size * 1.85) : size;
   const height = size;
@@ -202,6 +214,10 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
       lookTowardSide,
       isDragging: false,
       activePointerId: null,
+      downPointerX: 0,
+      downPointerY: 0,
+      dragMovedPx: 0,
+      notifiedDragStart: false,
       lastPointerX: 0,
       lastPointerY: 0,
       userQuat: new THREE.Quaternion(),
@@ -220,6 +236,13 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
         const dy = ev.clientY - runtime.lastPointerY;
         runtime.lastPointerX = ev.clientX;
         runtime.lastPointerY = ev.clientY;
+        runtime.dragMovedPx += Math.hypot(dx, dy);
+
+        if (!runtime.notifiedDragStart && runtime.dragMovedPx > 3) {
+          runtime.notifiedDragStart = true;
+          setDragging(true);
+          onDragStateChangeRef.current?.(true);
+        }
 
         const sensitivity = 0.0145;
         const dYaw = dx * sensitivity;
@@ -251,12 +274,15 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
       ev.preventDefault();
       runtime.isDragging = true;
       runtime.activePointerId = ev.pointerId;
+      runtime.downPointerX = ev.clientX;
+      runtime.downPointerY = ev.clientY;
+      runtime.dragMovedPx = 0;
+      runtime.notifiedDragStart = false;
       runtime.lastPointerX = ev.clientX;
       runtime.lastPointerY = ev.clientY;
       runtime.velYaw = 0;
       runtime.velPitch = 0;
       runtime.coastTimer = 0;
-      setDragging(true);
       try {
         container.setPointerCapture(ev.pointerId);
       } catch {
@@ -266,10 +292,21 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
 
     const endDrag = (ev: PointerEvent) => {
       if (!runtime.isDragging || ev.pointerId !== runtime.activePointerId) return;
+      const wasQuickTap =
+        runtime.dragMovedPx <= 5 &&
+        Math.hypot(ev.clientX - runtime.downPointerX, ev.clientY - runtime.downPointerY) <= 5;
+      const hadNotifiedDrag = runtime.notifiedDragStart;
       runtime.isDragging = false;
       runtime.activePointerId = null;
-      runtime.coastTimer = 0.42;
+      runtime.notifiedDragStart = false;
+      runtime.coastTimer = wasQuickTap ? 0 : 0.42;
       setDragging(false);
+      if (hadNotifiedDrag) {
+        onDragStateChangeRef.current?.(false);
+      }
+      if (wasQuickTap) {
+        onQuickTapRef.current?.();
+      }
       try {
         if (container.hasPointerCapture(ev.pointerId)) {
           container.releasePointerCapture(ev.pointerId);

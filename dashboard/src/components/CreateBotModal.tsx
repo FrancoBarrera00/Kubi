@@ -1,7 +1,23 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
-import { Sparkles, X, Loader2, Palette, UserRound, Rotate3d, Upload } from 'lucide-react';
+import {
+  Sparkles,
+  X,
+  Loader2,
+  Palette,
+  UserRound,
+  Rotate3d,
+  Upload,
+  ShieldCheck,
+  Globe,
+  Image as ImageIcon,
+  Monitor,
+  Play,
+} from 'lucide-react';
+import { ConnectorIcon, getConnectorShortName } from './ConnectorIcon';
 import type {
   BotInfo,
+  BotToolPermissions,
+  PublicConnectorStatus,
   ToyBodyType,
   ToyFaceStyle,
   ToyHeadAccessory,
@@ -20,10 +36,11 @@ interface CreateBotModalProps {
   initial?: BotInfo | null;
   theme?: ThemeMode;
   onCreated: (bot: BotInfo) => void;
+  onOpenConnectors?: () => void;
   onClose: () => void;
 }
 
-type StudioTab = 'identity' | 'appearance';
+type StudioTab = 'identity' | 'appearance' | 'permissions';
 
 const VIBRANT_COLORS = [
   { hex: '#06B6D4', name: 'Turquesa' },
@@ -108,6 +125,7 @@ export function CreateBotModal({
   initial,
   theme = 'dark',
   onCreated,
+  onOpenConnectors,
   onClose,
 }: CreateBotModalProps) {
   const isEdit = Boolean(initial);
@@ -128,6 +146,14 @@ export function CreateBotModal({
   const [headAccessory, setHeadAccessory] = useState<'' | ToyHeadAccessory>(
     normalizeHeadAccessory(initial?.status.headAccessory) ?? ''
   );
+  const [toolPermissions, setToolPermissions] = useState<BotToolPermissions>(() => ({
+    googleSearch: initial?.toolPermissions?.googleSearch !== false,
+    imageGeneration: initial?.toolPermissions?.imageGeneration !== false,
+    localPc: initial?.toolPermissions?.localPc !== false,
+    webAndYoutube: initial?.toolPermissions?.webAndYoutube !== false,
+    disabledConnectors: initial?.toolPermissions?.disabledConnectors ?? [],
+  }));
+  const [catalogConnectors, setCatalogConnectors] = useState<PublicConnectorStatus[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [enhancingRole, setEnhancingRole] = useState(false);
   const [roleNotice, setRoleNotice] = useState<{ kind: 'info' | 'warn'; text: string } | null>(
@@ -148,6 +174,16 @@ export function CreateBotModal({
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [onClose]);
+
+  useEffect(() => {
+    if (activeTab !== 'permissions' || catalogConnectors.length > 0) return;
+    fetch('/api/connectors', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d: { connectors?: PublicConnectorStatus[] }) => {
+        if (Array.isArray(d.connectors)) setCatalogConnectors(d.connectors);
+      })
+      .catch(() => undefined);
+  }, [activeTab, catalogConnectors.length]);
 
   useEffect(() => {
     return () => {
@@ -289,6 +325,7 @@ export function CreateBotModal({
             shortRole: resolvedShortRole,
             personality: personality.trim(),
             color,
+            toolPermissions,
             ...(bodyType ? { bodyType } : {}),
             ...(faceStyle ? { faceStyle } : {}),
             ...(headAccessory ? { headAccessory } : {}),
@@ -437,6 +474,16 @@ export function CreateBotModal({
               <Palette size={14} />
               <span>Apariencia 3D</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'permissions'}
+              className={`kubo-studio-tab ${activeTab === 'permissions' ? 'is-active' : ''}`}
+              onClick={() => setActiveTab('permissions')}
+            >
+              <ShieldCheck size={14} />
+              <span>Permisos</span>
+            </button>
           </div>
 
           <form className="kubo-studio-form" onSubmit={(e) => void handleSubmit(e)} noValidate>
@@ -534,7 +581,7 @@ export function CreateBotModal({
                     />
                   </label>
                 </>
-              ) : (
+              ) : activeTab === 'appearance' ? (
                 <>
                   <div className="field-group kubo-studio-field">
                     <span>Color principal</span>
@@ -608,6 +655,153 @@ export function CreateBotModal({
                     </label>
                   </div>
                 </>
+              ) : (
+                <div className="kubo-perms-panel">
+                  <div className="kubo-perms-list">
+                    <label className="kubo-perm-toggle-row">
+                      <span className="kubo-perm-row-left">
+                        <span className="kubo-app-icon-badge is-compact" style={{ background: 'rgba(56, 189, 248, 0.16)', color: '#0284C7' }}>
+                          <Globe size={13} />
+                        </span>
+                        <span className="kubo-perm-texts">
+                          <strong>Google Search</strong>
+                          <span>Web en tiempo real y fuentes citadas</span>
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={toolPermissions.googleSearch !== false}
+                        onChange={(e) =>
+                          setToolPermissions((prev) => ({
+                            ...prev,
+                            googleSearch: e.target.checked,
+                          }))
+                        }
+                      />
+                    </label>
+
+                    <label className="kubo-perm-toggle-row">
+                      <span className="kubo-perm-row-left">
+                        <span className="kubo-app-icon-badge is-compact" style={{ background: 'rgba(245, 158, 11, 0.16)', color: '#D97706' }}>
+                          <ImageIcon size={13} />
+                        </span>
+                        <span className="kubo-perm-texts">
+                          <strong>Nano Banana 2.1</strong>
+                          <span>Editar fotos y generar imágenes</span>
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={toolPermissions.imageGeneration !== false}
+                        onChange={(e) =>
+                          setToolPermissions((prev) => ({
+                            ...prev,
+                            imageGeneration: e.target.checked,
+                          }))
+                        }
+                      />
+                    </label>
+
+                    <label className="kubo-perm-toggle-row">
+                      <span className="kubo-perm-row-left">
+                        <span className="kubo-app-icon-badge is-compact" style={{ background: 'rgba(16, 185, 129, 0.16)', color: '#059669' }}>
+                          <Monitor size={13} />
+                        </span>
+                        <span className="kubo-perm-texts">
+                          <strong>PC y Archivos</strong>
+                          <span>Specs, Descargas y orden con confirmación</span>
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={toolPermissions.localPc !== false}
+                        onChange={(e) =>
+                          setToolPermissions((prev) => ({
+                            ...prev,
+                            localPc: e.target.checked,
+                          }))
+                        }
+                      />
+                    </label>
+
+                    <label className="kubo-perm-toggle-row">
+                      <span className="kubo-perm-row-left">
+                        <span className="kubo-app-icon-badge is-compact" style={{ background: 'rgba(239, 68, 68, 0.15)', color: '#DC2626' }}>
+                          <Play size={13} />
+                        </span>
+                        <span className="kubo-perm-texts">
+                          <strong>Web y YouTube</strong>
+                          <span>Leer links, videos y transcripciones</span>
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={toolPermissions.webAndYoutube !== false}
+                        onChange={(e) =>
+                          setToolPermissions((prev) => ({
+                            ...prev,
+                            webAndYoutube: e.target.checked,
+                          }))
+                        }
+                      />
+                    </label>
+                  </div>
+
+                  {catalogConnectors.length > 0 && (
+                    <div className="kubo-perms-connectors-sec">
+                      <div className="kubo-perms-sec-head">
+                        <span>Apps y MCP</span>
+                        {onOpenConnectors && (
+                          <button
+                            type="button"
+                            className="kubo-studio-role-btn"
+                            onClick={onOpenConnectors}
+                          >
+                            Ajustes
+                          </button>
+                        )}
+                      </div>
+                      <div className="kubo-perms-chips-grid">
+                        {catalogConnectors.map((conn) => {
+                          const isAllowed = !(toolPermissions.disabledConnectors ?? []).includes(
+                            conn.id
+                          );
+                          const shortLabel = getConnectorShortName(conn.id, conn.name);
+                          return (
+                            <label
+                              key={conn.id}
+                              className={`kubo-perm-chip ${isAllowed ? 'is-allowed' : 'is-blocked'}`}
+                              title={
+                                conn.connected
+                                  ? `${shortLabel} · Conectado`
+                                  : `${shortLabel} · Desconectado en Ajustes`
+                              }
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isAllowed}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setToolPermissions((prev) => {
+                                    const cur = new Set(prev.disabledConnectors ?? []);
+                                    if (checked) cur.delete(conn.id);
+                                    else cur.add(conn.id);
+                                    return { ...prev, disabledConnectors: Array.from(cur) };
+                                  });
+                                }}
+                              />
+                              <ConnectorIcon id={conn.id} size={12} compact />
+                              <span>{shortLabel}</span>
+                              <small className={conn.connected ? 'is-on' : ''}>
+                                {conn.connected ? 'On' : 'Off'}
+                              </small>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
 
               {error && <p className="form-error">{error}</p>}

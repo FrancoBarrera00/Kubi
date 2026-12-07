@@ -8,6 +8,7 @@ import {
   Sun,
   Moon,
   KeyRound,
+  Blocks,
   CornerDownLeft,
 } from 'lucide-react';
 import type { BotInfo, TeamConfig } from '../types';
@@ -29,6 +30,7 @@ interface CommandPaletteProps {
   onOpenCreateTeam: () => void;
   onToggleTheme: () => void;
   onOpenApiKey: () => void;
+  onOpenConnectors?: () => void;
   onClose: () => void;
 }
 
@@ -80,6 +82,7 @@ export function CommandPalette({
   onOpenCreateTeam,
   onToggleTheme,
   onOpenApiKey,
+  onOpenConnectors,
   onClose,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
@@ -156,11 +159,11 @@ export function CommandPalette({
       {
         id: 'action-apikey',
         group: 'Acciones rápidas',
-        title: 'Configurar API Key',
+        title: 'Ajustes: Configurar API Key y Modelo Gemini',
         subtitle: apiKeyConfigured
           ? 'Gestionar GEMINI_API_KEY y modelo activo'
           : 'Ingresar tu GEMINI_API_KEY para activar respuestas',
-        keywords: 'api key gemini clave modelo configurar token',
+        keywords: 'api key gemini clave modelo configurar token ajustes',
         icon: <KeyRound size={15} />,
         badge: apiKeyConfigured ? 'Activa' : 'Pendiente',
         onSelect: () => {
@@ -168,6 +171,24 @@ export function CommandPalette({
           onClose();
         },
       },
+      ...(onOpenConnectors
+        ? [
+            {
+              id: 'action-connectors',
+              group: 'Acciones rápidas' as const,
+              title: 'Ajustes: Conectores y Cliente MCP',
+              subtitle:
+                'Canva MCP, Google Calendar/Gmail/Drive, Notion, NotebookLM, Obsidian, Todoist, GitHub',
+              keywords:
+                'conectores mcp canva google calendar gmail drive notion notebooklm obsidian todoist github apps permisos',
+              icon: <Blocks size={15} />,
+              onSelect: () => {
+                onOpenConnectors();
+                onClose();
+              },
+            },
+          ]
+        : []),
     ];
 
     const botItems: PaletteItem[] = bots.map((b) => ({
@@ -217,6 +238,7 @@ export function CommandPalette({
     onOpenCreateTeam,
     onToggleTheme,
     onOpenApiKey,
+    onOpenConnectors,
     onClose,
   ]);
 

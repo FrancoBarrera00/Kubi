@@ -6,6 +6,7 @@
   "scripts": {
     "monitor": "npm --prefix dashboard run dev",
     "monitor:install": "npm --prefix dashboard install",
-    "monitor:build": "npm --prefix dashboard run build"
+    "monitor:build": "npm --prefix dashboard run build",
+    "build": "npm --prefix dashboard run build"
   }
 }

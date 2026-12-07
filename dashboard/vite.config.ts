@@ -13,6 +13,7 @@ import {
   HttpError,
   removeBotFromTeams,
 } from './server/chatApi';
+import { normalizeBotToolPermissions } from './server/toolRegistry';
 
 const PALETTE = [
   '#38BDF8',
@@ -196,7 +197,19 @@ const VALID_STATES = new Set([
   'done',
 ]);
 
-const DELIVERABLE_EXTENSIONS = new Set(['.xlsx', '.md', '.csv', '.pdf', '.txt', '.json', '.html']);
+const DELIVERABLE_EXTENSIONS = new Set([
+  '.xlsx',
+  '.md',
+  '.csv',
+  '.pdf',
+  '.txt',
+  '.json',
+  '.html',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+]);
 // Archivos internos de coordinación que no son entregables para el usuario
 const INTERNAL_WORKSPACE_FILES = new Set(['ultimo_balance.json']);
 
@@ -584,6 +597,7 @@ async function readBotsAndFiles(repoRoot: string, botsDir: string) {
         memoria,
         avatarUrl,
         workspaceFiles,
+        toolPermissions: normalizeBotToolPermissions(rawStatus.toolPermissions),
         status: {
           state,
           currentTask,
@@ -872,6 +886,7 @@ function botsLiveApiPlugin(): Plugin {
           bodyType: visual.bodyType,
           faceStyle: visual.faceStyle,
           headAccessory: visual.headAccessory,
+          toolPermissions: normalizeBotToolPermissions(body.toolPermissions),
           updatedAt: new Date().toISOString(),
         };
 
@@ -987,6 +1002,9 @@ function botsLiveApiPlugin(): Plugin {
         for (const [field, valid] of visualFields) {
           const v = body[field];
           if (typeof v === 'string' && valid.has(v)) rawStatus[field] = v;
+        }
+        if (body.toolPermissions && typeof body.toolPermissions === 'object') {
+          rawStatus.toolPermissions = normalizeBotToolPermissions(body.toolPermissions);
         }
         rawStatus.updatedAt = new Date().toISOString();
         await fs.writeFile(statusPath, JSON.stringify(rawStatus, null, 2), 'utf-8');

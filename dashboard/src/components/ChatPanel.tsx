@@ -31,12 +31,17 @@ import {
   Music,
   PartyPopper,
   Moon,
+  Blocks,
+  Globe,
+  ShieldAlert,
+  ExternalLink,
 } from 'lucide-react';
 import {
   STATE_META,
   type BotInfo,
   type ChatAttachment,
   type ChatMessage,
+  type PendingActionCardData,
   type ReadyFile,
   type TeamConfig,
   type UserUploadMeta,
@@ -96,6 +101,7 @@ interface ChatPanelProps {
   onOpenFiles?: () => void;
   onOpenMemory?: () => void;
   onOpenApiKey: () => void;
+  onOpenConnectors?: (connectorId?: string) => void;
   onOpenFolder: (relativePath: string) => void;
   onPreviewFile?: (file: PreviewFileTarget) => void;
 }
@@ -310,7 +316,9 @@ function resolveMessageDownloads(
     return Array.from(merged.values());
   }
 
-  const fileMatches = msg.text.match(/[A-Za-z0-9_ÁÉÍÓÚáéíóúñÑ.-]+\.(?:xlsx|md|csv|pdf|txt|json|html)\b/gi);
+  const fileMatches = msg.text.match(
+    /[A-Za-z0-9_ÁÉÍÓÚáéíóúñÑ.-]+\.(?:xlsx|md|csv|pdf|txt|json|html|png|jpg|jpeg|webp)\b/gi
+  );
   if (!fileMatches) return Array.from(merged.values());
 
   for (const rawName of fileMatches) {
@@ -492,6 +500,7 @@ export function ChatPanel({
   onOpenFiles,
   onOpenMemory,
   onOpenApiKey,
+  onOpenConnectors,
   onOpenFolder,
   onPreviewFile,
 }: ChatPanelProps) {
@@ -519,9 +528,13 @@ export function ChatPanel({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [reactionSignal, setReactionSignal] = useState<KuboReactionSignal | null>(null);
   const [headerDancing, setHeaderDancing] = useState(false);
+  const [headerStageDragging, setHeaderStageDragging] = useState(false);
+  const [headerMoveActive, setHeaderMoveActive] = useState(false);
+  const headerMoveTimerRef = useRef<number | null>(null);
   const [manualRelax, setManualRelax] = useState(false);
   const [idleRelax, setIdleRelax] = useState(false);
   const [headerActionsOpen, setHeaderActionsOpen] = useState(false);
+  const [processingActionIds, setProcessingActionIds] = useState<Record<string, boolean>>({});
   const [voiceAutoSend, setVoiceAutoSend] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('kubo_voice_auto_send') === '1';
@@ -890,9 +903,85 @@ export function ChatPanel({
   );
 
   const handleToggleRelax = useCallback(() => {
+    setHeaderActionsOpen(false);
     setHeaderDancing(false);
     setManualRelax((prev) => !prev);
   }, []);
+
+  const triggerHeaderMove = useCallback((kind: KuboReactionKind) => {
+    setHeaderActionsOpen(false);
+    setManualRelax(false);
+    setIdleRelax(false);
+    setReactionSignal({ kind, nonce: Date.now() });
+    setHeaderMoveActive(true);
+    if (headerMoveTimerRef.current !== null) {
+      window.clearTimeout(headerMoveTimerRef.current);
+    }
+    const durationMs = kind === 'think' ? 2800 : kind === 'celebrate' ? 2200 : 1650;
+    headerMoveTimerRef.current = window.setTimeout(() => {
+      setHeaderMoveActive(false);
+      headerMoveTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (headerMoveTimerRef.current !== null) {
+        window.clearTimeout(headerMoveTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleDecisionPendingAction = useCallback(
+    async (action: PendingActionCardData, decision: 'confirm' | 'cancel') => {
+      setProcessingActionIds((prev) => ({ ...prev, [action.actionId]: true }));
+      setError(null);
+      try {
+        const res = await fetch('/api/chat/confirm-action', {
+          method: 'POST',
+          headers: buildGeminiHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            botSlug: action.botSlug,
+            actionId: action.actionId,
+            decision,
+            ...(mode === 'team' && effectiveTeamId ? { teamId: effectiveTeamId } : {}),
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          pendingAction?: PendingActionCardData;
+          followUpMessage?: ChatMessage;
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || 'No se pudo procesar la confirmación.');
+        }
+        setMessages((prev) => {
+          const updated = prev.map((m) =>
+            m.pendingAction?.actionId === action.actionId && data.pendingAction
+              ? { ...m, pendingAction: data.pendingAction }
+              : m
+          );
+          if (data.followUpMessage) {
+            return [...updated, data.followUpMessage];
+          }
+          return updated;
+        });
+        if (decision === 'confirm') {
+          setReactionSignal({ kind: 'celebrate', nonce: Date.now() });
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Error confirmando la acción.');
+      } finally {
+        setProcessingActionIds((prev) => {
+          const copy = { ...prev };
+          delete copy[action.actionId];
+          return copy;
+        });
+      }
+    },
+    [mode, effectiveTeamId]
+  );
 
   const getDecorViewport = useCallback(() => {
     const root = chatRootRef.current;
@@ -1568,7 +1657,14 @@ export function ChatPanel({
           {/* Centro: Muñeco(s) 3D de cuerpo entero girable 360° (solo los acoplados) + burbujita de rol limpia */}
           <div className="kubo-header-center">
             {dockedHeaderBots.length > 0 && (
-              <div className="kubo-header-stage-shell" ref={headerActionsWrapRef}>
+              <div
+                className={`kubo-header-stage-shell ${
+                  headerDancing || headerMoveActive || headerStageDragging
+                    ? 'is-performing-or-moving'
+                    : ''
+                }`}
+                ref={headerActionsWrapRef}
+              >
                 <HeaderBotStage3D
                   bots={dockedHeaderBots}
                   isTeam={dockedHeaderBots.length > 1}
@@ -1579,22 +1675,36 @@ export function ChatPanel({
                   isRelaxing={effectiveRelax}
                   theme={theme}
                   reactionSignal={reactionSignal}
+                  onDragStateChange={(dragging) => {
+                    setHeaderStageDragging(dragging);
+                    if (dragging) setHeaderActionsOpen(false);
+                  }}
+                  onQuickTap={() => {
+                    if (headerDancing) {
+                      setHeaderDancing(false);
+                    } else if (manualRelax) {
+                      setManualRelax(false);
+                    }
+                  }}
                 />
                 <button
                   type="button"
                   className={`kubo-header-anim-btn ${headerActionsOpen ? 'is-active' : ''}`}
                   onClick={() => setHeaderActionsOpen((v) => !v)}
-                  title="Animaciones del Kubi"
-                  aria-label="Animaciones del Kubi"
+                  title="Movimientos y baile"
+                  aria-label="Movimientos y baile"
                   aria-expanded={headerActionsOpen}
                 >
-                  <Sparkles size={12} />
+                  <Music size={11} />
                 </button>
                 {hasSideMargins && (
                   <button
                     type="button"
                     className="kubo-undock-btn"
-                    onClick={handleUndockCompanion}
+                    onClick={() => {
+                      setHeaderActionsOpen(false);
+                      handleUndockCompanion();
+                    }}
                     title={
                       mode === 'team'
                         ? 'Sacar integrantes a ambos costados'
@@ -1610,90 +1720,79 @@ export function ChatPanel({
                   </button>
                 )}
 
-                {headerActionsOpen && (
-                  <div
-                    className="kubo-header-anim-popover"
-                    role="toolbar"
-                    aria-label="Movimientos del Kubi"
-                  >
-                    <button
-                      type="button"
-                      className="kubo-anim-pill"
-                      onClick={() => {
-                        setManualRelax(false);
-                        setReactionSignal({ kind: 'wave', nonce: Date.now() });
-                      }}
+                {headerActionsOpen &&
+                  !headerDancing &&
+                  !headerMoveActive &&
+                  !headerStageDragging && (
+                    <div
+                      className="kubo-header-anim-popover"
+                      role="toolbar"
+                      aria-label="Movimientos del Kubi"
                     >
-                      <Hand size={12} />
-                      <span>Saludar</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="kubo-anim-pill"
-                      onClick={() => {
-                        setManualRelax(false);
-                        setReactionSignal({ kind: 'nod', nonce: Date.now() });
-                      }}
-                    >
-                      <Check size={12} />
-                      <span>Asentir</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="kubo-anim-pill"
-                      onClick={() => {
-                        setManualRelax(false);
-                        setReactionSignal({ kind: 'think', nonce: Date.now() });
-                      }}
-                    >
-                      <Brain size={12} />
-                      <span>Pensar</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="kubo-anim-pill"
-                      onClick={() => {
-                        setManualRelax(false);
-                        setReactionSignal({ kind: 'surprise', nonce: Date.now() });
-                      }}
-                    >
-                      <Zap size={12} />
-                      <span>Sorpresa</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="kubo-anim-pill"
-                      onClick={() => {
-                        setManualRelax(false);
-                        setReactionSignal({ kind: 'celebrate', nonce: Date.now() });
-                      }}
-                    >
-                      <PartyPopper size={12} />
-                      <span>Festejo</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`kubo-anim-pill ${headerDancing ? 'is-active' : ''}`}
-                      onClick={() => {
-                        setManualRelax(false);
-                        setHeaderDancing((v) => !v);
-                      }}
-                      aria-pressed={headerDancing}
-                    >
-                      <Music size={12} />
-                      <span>{headerDancing ? 'Pausar' : 'Baile'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`kubo-anim-pill ${effectiveRelax ? 'is-active' : ''}`}
-                      onClick={handleToggleRelax}
-                      aria-pressed={effectiveRelax}
-                    >
-                      <Moon size={12} />
-                      <span>{effectiveRelax ? 'Despertar' : 'Relax'}</span>
-                    </button>
-                  </div>
-                )}
+                      <button
+                        type="button"
+                        className="kubo-anim-pill"
+                        onClick={() => triggerHeaderMove('wave')}
+                      >
+                        <Hand size={12} />
+                        <span>Saludar</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="kubo-anim-pill"
+                        onClick={() => triggerHeaderMove('nod')}
+                      >
+                        <Check size={12} />
+                        <span>Asentir</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="kubo-anim-pill"
+                        onClick={() => triggerHeaderMove('think')}
+                      >
+                        <Brain size={12} />
+                        <span>Pensar</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="kubo-anim-pill"
+                        onClick={() => triggerHeaderMove('surprise')}
+                      >
+                        <Zap size={12} />
+                        <span>Sorpresa</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="kubo-anim-pill"
+                        onClick={() => triggerHeaderMove('celebrate')}
+                      >
+                        <PartyPopper size={12} />
+                        <span>Festejo</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`kubo-anim-pill ${headerDancing ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setHeaderActionsOpen(false);
+                          setManualRelax(false);
+                          setHeaderDancing((v) => !v);
+                        }}
+                        aria-pressed={headerDancing}
+                      >
+                        <Music size={12} />
+                        <span>Baile</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`kubo-anim-pill ${effectiveRelax ? 'is-active' : ''}`}
+                        onClick={handleToggleRelax}
+                        aria-pressed={effectiveRelax}
+                      >
+                        <Moon size={12} />
+                        <span>{effectiveRelax ? 'Despertar' : 'Relax'}</span>
+                      </button>
+                    </div>
+                  )}
               </div>
             )}
             <div className="kubo-role-pill-wrap">
@@ -1982,6 +2081,127 @@ export function ChatPanel({
                         <ToolChipsCollapsible tools={msg.toolsUsed} />
                       )}
 
+                      {/* Fuentes citadas de Google Search Grounding */}
+                      {msg.citations && msg.citations.length > 0 && (
+                        <div className="kubo-citations-row" aria-label="Fuentes verificadas en Google">
+                          <span className="kubo-citations-label">
+                            <Globe size={11} />
+                            <span>Fuentes:</span>
+                          </span>
+                          {msg.citations.map((cit, cIdx) => (
+                            <a
+                              key={`${cit.url}-${cIdx}`}
+                              href={cit.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="kubo-citation-chip"
+                              title={cit.url}
+                            >
+                              <span>{cit.title || 'Fuente'}</span>
+                              <ExternalLink size={10} />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Guía amigable con botón rápido cuando falta conectar una app */}
+                      {msg.suggestedConnector && onOpenConnectors && (
+                        <div className="kubo-connector-cta-row">
+                          <button
+                            type="button"
+                            className="kubo-open-connectors-btn"
+                            onClick={() => onOpenConnectors(msg.suggestedConnector?.id)}
+                          >
+                            <Blocks size={13} />
+                            <span>Abrir Conectores · {msg.suggestedConnector.name}</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Tarjeta de Confirmación Visual para acciones de escritura o impacto */}
+                      {msg.pendingAction && (
+                        <div
+                          className={`kubo-confirm-action-card status-${msg.pendingAction.status}`}
+                          role="region"
+                          aria-label={`Confirmación requerida: ${msg.pendingAction.title}`}
+                        >
+                          <div className="kubo-confirm-card-head">
+                            <span className="kubo-confirm-card-badge">
+                              <ShieldAlert size={13} />
+                              <span>{msg.pendingAction.connectorName}</span>
+                            </span>
+                            <span className={`kubo-confirm-state-tag ${msg.pendingAction.status}`}>
+                              {msg.pendingAction.status === 'pending'
+                                ? 'Requiere tu confirmación'
+                                : msg.pendingAction.status === 'executed'
+                                  ? 'Confirmado y ejecutado'
+                                  : msg.pendingAction.status === 'cancelled'
+                                    ? 'Cancelado'
+                                    : 'No ejecutado'}
+                            </span>
+                          </div>
+
+                          <strong className="kubo-confirm-card-title">
+                            {msg.pendingAction.title}
+                          </strong>
+
+                          {msg.pendingAction.summaryLines.length > 0 && (
+                            <ul className="kubo-confirm-card-list">
+                              {msg.pendingAction.summaryLines.map((line, lIdx) => (
+                                <li key={lIdx}>{line}</li>
+                              ))}
+                            </ul>
+                          )}
+
+                          {msg.pendingAction.safetyNote && (
+                            <p className="kubo-confirm-safety-note">
+                              {msg.pendingAction.safetyNote}
+                            </p>
+                          )}
+
+                          {msg.pendingAction.status === 'pending' ? (
+                            <div className="kubo-confirm-card-actions">
+                              <button
+                                type="button"
+                                className="kubo-confirm-cancel-btn"
+                                disabled={Boolean(processingActionIds[msg.pendingAction.actionId])}
+                                onClick={() =>
+                                  void handleDecisionPendingAction(msg.pendingAction!, 'cancel')
+                                }
+                              >
+                                Cancelar
+                              </button>
+                              <button
+                                type="button"
+                                className="kubo-confirm-approve-btn"
+                                disabled={Boolean(processingActionIds[msg.pendingAction.actionId])}
+                                onClick={() =>
+                                  void handleDecisionPendingAction(msg.pendingAction!, 'confirm')
+                                }
+                              >
+                                {processingActionIds[msg.pendingAction.actionId] ? (
+                                  <>
+                                    <Loader2 size={13} className="spin" />
+                                    <span>Ejecutando...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Check size={13} />
+                                    <span>Confirmar y ejecutar</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          ) : (
+                            msg.pendingAction.resultSummary && (
+                              <p className="kubo-confirm-result-note">
+                                {msg.pendingAction.resultSummary}
+                              </p>
+                            )
+                          )}
+                        </div>
+                      )}
+
                       {downloads.length > 0 && (
                         <div className="fb-attachments-list">
                           {downloads.map((att) => {
@@ -1989,6 +2209,46 @@ export function ChatPanel({
                               ? att.fileName.split('.').pop()!.toUpperCase()
                               : 'FILE';
                             const isSpreadsheet = ext === 'XLSX' || ext === 'CSV';
+                            const isImageFile = ['PNG', 'JPG', 'JPEG', 'WEBP'].includes(ext);
+
+                            if (isImageFile) {
+                              return (
+                                <div key={att.downloadUrl} className="kubo-image-deliverable-card">
+                                  <div className="kubo-image-deliverable-frame">
+                                    <img
+                                      src={`${att.downloadUrl}?inline=1`}
+                                      alt={att.summary || att.fileName}
+                                      loading="lazy"
+                                    />
+                                  </div>
+                                  <div className="kubo-image-deliverable-bar">
+                                    <div className="fb-attachment-texts">
+                                      <strong>{att.fileName}</strong>
+                                      <span>{att.summary || 'Imagen generada con Nano Banana'}</span>
+                                    </div>
+                                    <div className="fb-attachment-actions">
+                                      <a
+                                        href={att.downloadUrl}
+                                        download={att.fileName}
+                                        className="fb-download-btn"
+                                      >
+                                        <Download size={13} />
+                                        <span>Descargar</span>
+                                      </a>
+                                      <button
+                                        type="button"
+                                        className="fb-folder-btn"
+                                        onClick={() => onOpenFolder(att.relativePath)}
+                                        title="Mostrar en el Explorador de archivos"
+                                        aria-label="Abrir carpeta contenedora"
+                                      >
+                                        <FolderOpen size={14} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            }
 
                             return (
                               <div key={att.downloadUrl} className="fb-attachment-card">

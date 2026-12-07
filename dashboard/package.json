@@ -10,10 +10,12 @@
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
+    "@modelcontextprotocol/sdk": "^1.25.2",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "three": "^0.170.0"
+    "three": "^0.170.0",
+    "zod": "^3.25.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

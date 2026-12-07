@@ -8,6 +8,7 @@ import {
   PinOff,
   LayoutGrid,
   KeyRound,
+  Blocks,
   Sparkles,
   PanelLeftClose,
   Sun,
@@ -42,6 +43,7 @@ interface LeftNavRailProps {
   onOpenCreateBot: () => void;
   onOpenCreateTeam: () => void;
   onOpenApiKey: () => void;
+  onOpenConnectors?: () => void;
   onTogglePinBot?: (slug: string) => void;
   onEditBot?: (slug: string) => void;
   onDeleteBot?: (slug: string) => void;
@@ -78,6 +80,7 @@ export function LeftNavRail({
   onOpenCreateBot,
   onOpenCreateTeam,
   onOpenApiKey,
+  onOpenConnectors,
   onTogglePinBot,
   onEditBot,
   onDeleteBot,
@@ -350,7 +353,7 @@ export function LeftNavRail({
         )}
       </div>
 
-      {/* Pie fijo: Estado de API Key y Modelo + Interruptor Modo Claro / Oscuro */}
+      {/* Pie fijo: Ajustes (API Key / Conectores) + Interruptor Modo Claro / Oscuro */}
       <div className="fb-sidebar-footer">
         <div className="fb-footer-row">
           <button
@@ -359,8 +362,8 @@ export function LeftNavRail({
             onClick={onOpenApiKey}
             title={
               apiKeyConfigured
-                ? 'API Key conectada · Clic para gestionar clave o modelo'
-                : 'Configurar GEMINI_API_KEY'
+                ? 'Ajustes · API Key activa y Conectores'
+                : 'Configurar GEMINI_API_KEY y Conectores'
             }
           >
             <span className="fb-apikey-icon">
@@ -368,9 +371,9 @@ export function LeftNavRail({
             </span>
             <span className="fb-apikey-meta">
               <span className="fb-apikey-row">
-                <strong>API Key</strong>
+                <strong>Ajustes</strong>
                 <span className={`fb-apikey-pill ${apiKeyConfigured ? 'ok' : 'warn'}`}>
-                  {apiKeyConfigured ? 'Activa' : 'Configurar'}
+                  {apiKeyConfigured ? 'Activa' : 'API Key'}
                 </span>
               </span>
               <span className="fb-apikey-model">
@@ -378,6 +381,18 @@ export function LeftNavRail({
               </span>
             </span>
           </button>
+
+          {onOpenConnectors && (
+            <button
+              type="button"
+              className="fb-theme-toggle-btn"
+              onClick={onOpenConnectors}
+              title="Ajustes → Conectores y Permisos (Canva, Google, Notion, MCP)"
+              aria-label="Abrir Conectores y Permisos"
+            >
+              <Blocks size={15} />
+            </button>
+          )}
 
           <button
             type="button"

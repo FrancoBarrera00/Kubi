@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { PanelLeftOpen } from 'lucide-react';
-import { ApiKeyModal } from './components/ApiKeyModal';
+import { ApiKeyModal, type SettingsModalTab } from './components/ApiKeyModal';
 import { CreateBotModal } from './components/CreateBotModal';
 import { CreateTeamModal } from './components/CreateTeamModal';
 import { ChatPanel } from './components/ChatPanel';
@@ -101,6 +101,8 @@ export function App() {
     () => getStoredGeminiModel() || DEFAULT_GEMINI_MODEL
   );
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsModalTab>('gemini');
+  const [focusConnectorId, setFocusConnectorId] = useState<string | undefined>(undefined);
   const [showCreateBotModal, setShowCreateBotModal] = useState(false);
   const [showCreateTeamModal, setShowCreateTeamModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
@@ -351,7 +353,16 @@ export function App() {
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenCreateBot={() => setShowCreateBotModal(true)}
         onOpenCreateTeam={() => setShowCreateTeamModal(true)}
-        onOpenApiKey={() => setShowApiKeyModal(true)}
+        onOpenApiKey={() => {
+          setSettingsTab('gemini');
+          setFocusConnectorId(undefined);
+          setShowApiKeyModal(true);
+        }}
+        onOpenConnectors={() => {
+          setSettingsTab('connectors');
+          setFocusConnectorId(undefined);
+          setShowApiKeyModal(true);
+        }}
         onTogglePinBot={handleTogglePinBot}
         onEditBot={(slug) => {
           const target = liveBots.find((b) => b.slug === slug);
@@ -410,7 +421,16 @@ export function App() {
             onOpenMemory={() =>
               setDrawerTab((prev) => (prev === 'memory' ? null : 'memory'))
             }
-            onOpenApiKey={() => setShowApiKeyModal(true)}
+            onOpenApiKey={() => {
+              setSettingsTab('gemini');
+              setFocusConnectorId(undefined);
+              setShowApiKeyModal(true);
+            }}
+            onOpenConnectors={(connId) => {
+              setSettingsTab('connectors');
+              setFocusConnectorId(connId);
+              setShowApiKeyModal(true);
+            }}
             onOpenFolder={(rel) => void handleOpenFolder(rel)}
             onPreviewFile={(file) => setPreviewFile(file)}
           />
@@ -435,11 +455,16 @@ export function App() {
         <ApiKeyModal
           configured={apiKeyConfigured}
           currentModel={geminiModel}
+          initialTab={settingsTab}
+          focusConnectorId={focusConnectorId}
           onSaved={(savedModel) => {
             setApiKeyConfigured(true);
             setGeminiModel(savedModel);
           }}
-          onClose={() => setShowApiKeyModal(false)}
+          onClose={() => {
+            setShowApiKeyModal(false);
+            setFocusConnectorId(undefined);
+          }}
         />
       )}
 
@@ -453,6 +478,12 @@ export function App() {
             setSelectedSlug(newBot.slug);
             setChatMode('direct');
             setViewMode((prev) => (prev === 'swarm' ? 'swarm' : 'chat'));
+          }}
+          onOpenConnectors={() => {
+            setShowCreateBotModal(false);
+            setSettingsTab('connectors');
+            setFocusConnectorId(undefined);
+            setShowApiKeyModal(true);
           }}
           onClose={() => setShowCreateBotModal(false)}
         />
@@ -480,6 +511,12 @@ export function App() {
           theme={theme}
           onCreated={(updated) => {
             setLiveBots((prev) => prev.map((b) => (b.slug === updated.slug ? updated : b)));
+          }}
+          onOpenConnectors={() => {
+            setEditingBot(null);
+            setSettingsTab('connectors');
+            setFocusConnectorId(undefined);
+            setShowApiKeyModal(true);
           }}
           onClose={() => setEditingBot(null)}
         />
@@ -531,7 +568,16 @@ export function App() {
         onOpenCreateBot={() => setShowCreateBotModal(true)}
         onOpenCreateTeam={() => setShowCreateTeamModal(true)}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onOpenApiKey={() => setShowApiKeyModal(true)}
+        onOpenApiKey={() => {
+          setSettingsTab('gemini');
+          setFocusConnectorId(undefined);
+          setShowApiKeyModal(true);
+        }}
+        onOpenConnectors={() => {
+          setSettingsTab('connectors');
+          setFocusConnectorId(undefined);
+          setShowApiKeyModal(true);
+        }}
         onClose={() => setShowCommandPalette(false)}
       />
     </div>
