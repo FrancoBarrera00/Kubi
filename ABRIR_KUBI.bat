@@ -15,7 +15,7 @@ where node >nul 2>nul
 if %errorlevel% neq 0 (
     echo  [!] Falta instalar Node.js para poder abrir Kubi.
     echo.
-    echo  Es gratis y se instala en 1 minuto (Siguiente - Siguiente).
+    echo  Es gratis y se instala en 1 minuto - Siguiente, Siguiente, Finalizar.
     echo  Abriendo la pagina oficial de descarga...
     start "" "https://nodejs.org/es"
     echo.
