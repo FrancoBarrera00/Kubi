@@ -30,7 +30,7 @@
 
 ### 1. Cloná el repositorio e instalá dependencias
 ```bash
-git clone https://github.com/<tu-usuario>/kubi.git
+[git clone https://github.com/FrancoBarrera00/Kubi.git)
 cd kubi
 npm run monitor:install
 ```
