@@ -35,26 +35,7 @@ import type {
 
 const PINNED_BOTS_STORAGE_KEY = 'kubo_pinned_bots';
 
-const PRIORITY_SLUGS = [
-  'raul',
-  'jose',
-  'sofia',
-  'sofia-encuestadora',
-  'asistente-personal',
-  'creador-contenido',
-  'investigador-grokar',
-  'organizador-descargas',
-];
-
-const FALLBACK_DEFAULT_TEAM: TeamConfig = {
-  id: 'raul-jose',
-  name: 'Raúl + José',
-  memberSlugs: ['raul', 'jose'],
-  routingRule:
-    'Raúl arma el panel Excel de gastos y balance mensual; José analiza el sobrante y diseña la estrategia de inversión rumbo a 2027.',
-  isDefault: true,
-  createdAt: '2026-01-01T00:00:00.000Z',
-};
+const PRIORITY_SLUGS = ['asistente-personal'];
 
 function loadPinnedSlugs(): string[] {
   try {
@@ -90,12 +71,12 @@ export function App() {
   const [liveBots, setLiveBots] = useState<BotInfo[]>([]);
   const [liveEvents, setLiveEvents] = useState<PipelineEvent[]>([]);
   const [liveReadyFiles, setLiveReadyFiles] = useState<ReadyFile[]>([]);
-  const [teams, setTeams] = useState<TeamConfig[]>([FALLBACK_DEFAULT_TEAM]);
+  const [teams, setTeams] = useState<TeamConfig[]>([]);
 
   const [viewMode, setViewMode] = useState<MainViewMode>('chat');
   const [chatMode, setChatMode] = useState<ChatMode>('direct');
-  const [selectedSlug, setSelectedSlug] = useState<string | null>('raul');
-  const [selectedTeamId, setSelectedTeamId] = useState<string>('raul-jose');
+  const [selectedSlug, setSelectedSlug] = useState<string | null>('asistente-personal');
+  const [selectedTeamId, setSelectedTeamId] = useState<string>('');
   const [drawerTab, setDrawerTab] = useState<DrawerTab | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -169,8 +150,11 @@ export function App() {
     fetch('/api/teams', { cache: 'no-store' })
       .then((res) => res.json())
       .then((data: { teams?: TeamConfig[] }) => {
-        if (Array.isArray(data.teams) && data.teams.length > 0) {
+        if (Array.isArray(data.teams)) {
           setTeams(data.teams);
+          if (data.teams.length > 0) {
+            setSelectedTeamId((prev) => prev || data.teams![0].id);
+          }
         }
       })
       .catch(() => undefined);
@@ -214,8 +198,8 @@ export function App() {
     [displayedBots, selectedSlug]
   );
 
-  const activeTeam = useMemo(
-    () => teams.find((t) => t.id === selectedTeamId) ?? teams[0] ?? FALLBACK_DEFAULT_TEAM,
+  const activeTeam = useMemo<TeamConfig | null>(
+    () => teams.find((t) => t.id === selectedTeamId) ?? teams[0] ?? null,
     [teams, selectedTeamId]
   );
 
@@ -225,11 +209,11 @@ export function App() {
   );
 
   const activeThemeHex = useMemo(() => {
-    if (chatMode === 'team') {
+    if (chatMode === 'team' && activeTeam) {
       const firstMember = displayedBots.find((b) => b.slug === activeTeam.memberSlugs[0]);
       return firstMember?.status.color ?? '#10B981';
     }
-    return selectedBot?.status.color ?? '#10B981';
+    return selectedBot?.status.color ?? '#38BDF8';
   }, [chatMode, activeTeam, displayedBots, selectedBot]);
 
   const ambientThemeStyle = useMemo<CSSProperties>(() => {
@@ -309,16 +293,16 @@ export function App() {
       fetch('/api/teams', { cache: 'no-store' })
         .then((r) => r.json())
         .then((d: { teams?: TeamConfig[] }) => {
-          if (Array.isArray(d.teams) && d.teams.length > 0) setTeams(d.teams);
+          if (Array.isArray(d.teams)) setTeams(d.teams);
         })
         .catch(() => undefined);
     } else {
       const nextTeams = Array.isArray(data.teams)
         ? data.teams
         : teams.filter((t) => t.id !== id);
-      setTeams(nextTeams.length > 0 ? nextTeams : [FALLBACK_DEFAULT_TEAM]);
+      setTeams(nextTeams);
       if (selectedTeamId === id) {
-        setSelectedTeamId(nextTeams[0]?.id ?? FALLBACK_DEFAULT_TEAM.id);
+        setSelectedTeamId(nextTeams[0]?.id ?? '');
         if (chatMode === 'team') {
           setChatMode('direct');
         }
@@ -352,7 +336,7 @@ export function App() {
         teams={teams}
         pinnedSlugs={pinnedSlugs}
         selectedSlug={selectedBot?.slug ?? selectedSlug}
-        selectedTeamId={activeTeam.id}
+        selectedTeamId={activeTeam?.id ?? ''}
         chatMode={chatMode}
         viewMode={viewMode}
         collapsed={!sidebarOpen}
@@ -399,6 +383,11 @@ export function App() {
           theme={theme}
           sidebarOpen={sidebarOpen}
           onSelectBot={handleSelectBot}
+          onEditBot={(slug) => {
+            const target = liveBots.find((b) => b.slug === slug);
+            if (target) setEditingBot(target);
+          }}
+          onOpenCreateBot={() => setShowCreateBotModal(true)}
           onBackToChat={() => setViewMode('chat')}
         />
       ) : (
@@ -463,7 +452,7 @@ export function App() {
             );
             setSelectedSlug(newBot.slug);
             setChatMode('direct');
-            setViewMode('chat');
+            setViewMode((prev) => (prev === 'swarm' ? 'swarm' : 'chat'));
           }}
           onClose={() => setShowCreateBotModal(false)}
         />

@@ -57,7 +57,7 @@ function isModelUnavailableError(err: unknown): boolean {
   );
 }
 
-async function generateWithFallback(
+export async function generateWithFallback(
   ai: GoogleGenAI,
   requestedModel: string,
   contents: Content[] | string,
@@ -158,7 +158,7 @@ function getHeaderString(req: IncomingMessage | undefined, name: string): string
   return '';
 }
 
-async function getGeminiConfig(
+export async function getGeminiConfig(
   repoRoot: string,
   req?: IncomingMessage
 ): Promise<{ apiKey: string; model: string }> {
@@ -1110,18 +1110,7 @@ async function loadTeams(repoRoot: string): Promise<StoredTeamConfig[]> {
     customTeams = [];
   }
 
-  const defaultTeam: StoredTeamConfig = {
-    id: DEFAULT_TEAM_ID,
-    name: 'Raúl + José',
-    memberSlugs: ['raul', 'jose'],
-    routingRule:
-      'Raúl arma el panel Excel de gastos y balance mensual; José analiza el sobrante y diseña la estrategia de inversión rumbo a 2027.',
-    isDefault: true,
-    createdAt: '2026-01-01T00:00:00.000Z',
-  };
-
-  const hasDefault = customTeams.some((t) => t.id === DEFAULT_TEAM_ID);
-  return hasDefault ? customTeams : [defaultTeam, ...customTeams];
+  return customTeams;
 }
 
 async function saveTeams(repoRoot: string, teams: StoredTeamConfig[]): Promise<void> {

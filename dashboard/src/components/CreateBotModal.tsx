@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Sparkles, X, Loader2, Palette, UserRound, Rotate3d } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
+import { Sparkles, X, Loader2, Palette, UserRound, Rotate3d, Upload } from 'lucide-react';
 import type {
   BotInfo,
   ToyBodyType,
@@ -7,6 +7,7 @@ import type {
   ToyHeadAccessory,
 } from '../types';
 import { getReadableAccentColor, type ThemeMode } from '../utils/colorContrast';
+import { buildGeminiHeaders } from '../utils/geminiStorage';
 import {
   normalizeBodyType,
   normalizeFaceStyle,
@@ -36,26 +37,26 @@ const VIBRANT_COLORS = [
 ];
 
 const BODY_OPTIONS: Array<{ value: '' | ToyBodyType; label: string }> = [
-  { value: '', label: 'Automático (silueta única)' },
-  { value: 'organicCube', label: 'Cubo Orgánico' },
-  { value: 'retroRobot', label: 'Robot Retro' },
-  { value: 'bentoFolder', label: 'Cajita Bento' },
-  { value: 'owlCapsule', label: 'Búho-Cápsula' },
-  { value: 'miniCrt', label: 'Mini Monitor CRT' },
-  { value: 'kuboAstro', label: 'Kubo Astro' },
-  { value: 'kuboBoom', label: 'Kubo Boom' },
+  { value: '', label: 'Automático' },
+  { value: 'organicCube', label: 'Kubi Orgánico' },
+  { value: 'retroRobot', label: 'Kubi Robot' },
+  { value: 'bentoFolder', label: 'Kubi Bento' },
+  { value: 'owlCapsule', label: 'Kubi Búho' },
+  { value: 'miniCrt', label: 'Kubi Monitor' },
+  { value: 'kuboAstro', label: 'Kubi Astro' },
+  { value: 'kuboBoom', label: 'Kubi Boom' },
 ];
 
 const FACE_OPTIONS: Array<{ value: '' | ToyFaceStyle; label: string }> = [
-  { value: '', label: 'Automático (expresión única)' },
-  { value: 'minimalDots', label: 'Minimalista | |' },
-  { value: 'sparkleBlush', label: 'Brillantes Expresivos' },
+  { value: '', label: 'Automático' },
+  { value: 'minimalDots', label: 'Minimalista' },
+  { value: 'sparkleBlush', label: 'Brillante' },
   { value: 'ledVisor', label: 'Visor LED' },
-  { value: 'owlAnalytical', label: 'Analíticos con Cejas' },
-  { value: 'chillRelaxed', label: 'Chill / Relajados' },
-  { value: 'scannerMonocle', label: 'Monóculo Escáner' },
-  { value: 'happyArcs', label: 'Felices ^ ^' },
-  { value: 'curiousBento', label: 'Curiosos Prolijos' },
+  { value: 'owlAnalytical', label: 'Analítico' },
+  { value: 'chillRelaxed', label: 'Relajado' },
+  { value: 'scannerMonocle', label: 'Monóculo' },
+  { value: 'happyArcs', label: 'Feliz' },
+  { value: 'curiousBento', label: 'Curioso' },
 ];
 
 const ACCESSORY_OPTIONS: Array<{ value: '' | ToyHeadAccessory; label: string }> = [
@@ -69,12 +70,38 @@ const ACCESSORY_OPTIONS: Array<{ value: '' | ToyHeadAccessory; label: string }> 
   { value: 'leafSprout', label: 'Brote / Hojita' },
 ];
 
+const DEFAULT_PERSONALITY = 'Cercana, curiosa y directa en español rioplatense claro';
+
 function summarizeShortRole(rawRole: string): string {
-  const clean = rawRole.replace(/\s+/g, ' ').trim();
-  if (!clean) return 'Especialista personal';
-  const firstSegment = clean.split(/[\n.·•,;]/)[0]?.trim() || clean;
-  if (firstSegment.length <= 42) return firstSegment;
-  return `${firstSegment.slice(0, 40).trimEnd()}…`;
+  const firstLine =
+    rawRole
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map((line) =>
+        line
+          .replace(/^#+\s*/, '')
+          .replace(/^[-*•]\s*/, '')
+          .replace(/\*\*/g, '')
+          .trim()
+      )
+      .find((line) => line.length > 0) ?? '';
+  if (!firstLine) return 'Especialista personal';
+  const stripped = firstLine
+    .replace(/^(?:Sos|Soy|Eres)\s+[^,.—–:\-]{1,42}[,.—–:\-]\s*/i, '')
+    .replace(/^(?:Sos|Soy|Eres)\s+(?:un|una)?\s*/i, '')
+    .replace(
+      /^(?:especialista|asistente|experto|experta|bot)\s+(?:personal\s+)?(?:(?:dedicado|dedicada|enfocado|enfocada|especializado|especializada)\s+(?:a|en)\b|en\b)\s*[:;\-—–]?\s*/i,
+      ''
+    )
+    .replace(/^tu\s+(?:rol|misión|objetivo)\s+es\s*/i, '')
+    .replace(/^[:;\-—–,\s]+/, '')
+    .trim();
+  const base = stripped || firstLine;
+  const firstSegment = base.split(/[.·•;:|,]/)[0]?.trim() || base;
+  const words = firstSegment.split(/\s+/).filter(Boolean).slice(0, 5).join(' ');
+  const capitalized = words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Especialista personal';
+  if (capitalized.length <= 38) return capitalized;
+  return `${capitalized.slice(0, 36).trimEnd()}…`;
 }
 
 export function CreateBotModal({
@@ -87,8 +114,9 @@ export function CreateBotModal({
   const [activeTab, setActiveTab] = useState<StudioTab>('identity');
   const [name, setName] = useState(initial?.name ?? '');
   const [role, setRole] = useState(initial ? initial.editableRole ?? initial.role : '');
+  const [customShortRole, setCustomShortRole] = useState(initial?.shortRole ?? '');
   const [personality, setPersonality] = useState(
-    initial ? initial.personality ?? '' : 'Cercana, curiosa y directa en español rioplatense claro'
+    initial ? initial.personality ?? '' : DEFAULT_PERSONALITY
   );
   const [color, setColor] = useState((initial?.status.color ?? '#06B6D4').toUpperCase());
   const [bodyType, setBodyType] = useState<'' | ToyBodyType>(
@@ -101,10 +129,15 @@ export function CreateBotModal({
     normalizeHeadAccessory(initial?.status.headAccessory) ?? ''
   );
   const [submitting, setSubmitting] = useState(false);
+  const [enhancingRole, setEnhancingRole] = useState(false);
+  const [roleNotice, setRoleNotice] = useState<{ kind: 'info' | 'warn'; text: string } | null>(
+    null
+  );
   const [error, setError] = useState<string | null>(null);
 
   const pendingColorRef = useRef<string | null>(null);
   const colorRafRef = useRef<number>(0);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const handleKeyDown = (ev: KeyboardEvent) => {
@@ -152,17 +185,99 @@ export function CreateBotModal({
     setColor(normalizedHex);
   };
 
+  const canEnhanceRole =
+    !enhancingRole && !submitting && (name.trim().length >= 2 || role.trim().length >= 3);
+
+  const handleEnhanceRole = async () => {
+    if (!canEnhanceRole) return;
+    setEnhancingRole(true);
+    setRoleNotice(null);
+    setError(null);
+    try {
+      const res = await fetch('/api/bots/enhance-role', {
+        method: 'POST',
+        headers: buildGeminiHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          name: name.trim(),
+          idea: role.trim(),
+          tone: personality.trim(),
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        shortRole?: string;
+        professionalRole?: string;
+        suggestedTone?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.professionalRole) {
+        setRoleNotice({
+          kind: 'warn',
+          text:
+            data.error ||
+            'No se pudo armar el rol automáticamente. Podés escribirlo o pegar uno manualmente.',
+        });
+        return;
+      }
+      setRole(data.professionalRole);
+      if (data.shortRole?.trim()) {
+        setCustomShortRole(data.shortRole.trim());
+      }
+      const currentTone = personality.trim();
+      if (
+        data.suggestedTone?.trim() &&
+        (!currentTone || currentTone === DEFAULT_PERSONALITY)
+      ) {
+        setPersonality(data.suggestedTone.trim());
+      }
+      setRoleNotice({
+        kind: 'info',
+        text: 'Rol profesional listo. Podés ajustarlo antes de crear el Kubi.',
+      });
+    } catch {
+      setRoleNotice({
+        kind: 'warn',
+        text: 'No se pudo conectar con el generador. Probá de nuevo o pegá tu rol manualmente.',
+      });
+    } finally {
+      setEnhancingRole(false);
+    }
+  };
+
+  const handleImportMarkdown = async (ev: ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    try {
+      const raw = (await file.text()).trim();
+      if (!raw) {
+        setRoleNotice({ kind: 'warn', text: `El archivo "${file.name}" está vacío.` });
+        return;
+      }
+      setRole(raw);
+      setCustomShortRole('');
+      if (error) setError(null);
+      setRoleNotice({
+        kind: 'info',
+        text: `Rol importado desde ${file.name}.`,
+      });
+    } catch {
+      setRoleNotice({ kind: 'warn', text: `No se pudo leer "${file.name}".` });
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !role.trim()) {
       setActiveTab('identity');
-      setError('Completá el nombre y el rol principal del bot.');
+      setError('Completá el nombre y el rol principal del Kubi.');
       return;
     }
 
     setSubmitting(true);
     setError(null);
     try {
+      const resolvedShortRole = customShortRole.trim() || summarizeShortRole(role);
       const res = await fetch(
         isEdit && initial ? `/api/bots/${encodeURIComponent(initial.slug)}` : '/api/bots',
         {
@@ -171,6 +286,7 @@ export function CreateBotModal({
           body: JSON.stringify({
             name: name.trim(),
             role: role.trim(),
+            shortRole: resolvedShortRole,
             personality: personality.trim(),
             color,
             ...(bodyType ? { bodyType } : {}),
@@ -213,7 +329,7 @@ export function CreateBotModal({
     return [
       {
         slug,
-        name: name.trim() || 'Tu nuevo Kubo',
+        name: name.trim() || 'Tu nuevo Kubi',
         role: role.trim() || 'Especialista personal',
         skills: [],
         memoria: '',
@@ -236,7 +352,10 @@ export function CreateBotModal({
   }, [initial?.slug, name, role, color, bodyType, faceStyle, headAccessory]);
 
   const submitAccent = useMemo(() => getReadableAccentColor(color, theme), [color, theme]);
-  const shortRole = useMemo(() => summarizeShortRole(role), [role]);
+  const shortRole = useMemo(
+    () => customShortRole.trim() || summarizeShortRole(role),
+    [customShortRole, role]
+  );
 
   const studioThemeStyle = useMemo<CSSProperties>(() => {
     const { r, g, b } = submitAccent.rgb;
@@ -251,7 +370,7 @@ export function CreateBotModal({
     } as CSSProperties;
   }, [submitAccent]);
 
-  const displayName = name.trim() || 'Tu nuevo Kubo';
+  const displayName = name.trim() || 'Tu nuevo Kubi';
 
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
@@ -286,7 +405,7 @@ export function CreateBotModal({
         {/* Panel Derecho (60%) — Configuración Limpia en 2 Pestañas */}
         <section className="kubo-studio-config">
           <header className="kubo-studio-header">
-            <h2>{isEdit ? `Editar a ${initial?.name ?? 'Kubo'}` : 'Nuevo Kubo'}</h2>
+            <h2>{isEdit ? `Editar a ${initial?.name ?? 'Kubi'}` : 'Nuevo Kubi'}</h2>
             <button
               type="button"
               className="icon-button"
@@ -338,18 +457,72 @@ export function CreateBotModal({
                     />
                   </label>
 
-                  <label className="field-group kubo-studio-field">
-                    <span>Rol / Para qué sirve</span>
+                  <div className="field-group kubo-studio-field">
+                    <div className="kubo-studio-field-head">
+                      <label htmlFor="kubo-role-textarea">Rol / Para qué sirve</label>
+                      <div className="kubo-studio-role-actions">
+                        <button
+                          type="button"
+                          className="kubo-studio-role-btn is-primary"
+                          onClick={() => void handleEnhanceRole()}
+                          disabled={!canEnhanceRole}
+                          title="Transforma una idea breve en un rol profesional con Gemini"
+                        >
+                          {enhancingRole ? (
+                            <>
+                              <Loader2 size={12} className="spin" />
+                              <span>Armando rol...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles size={12} />
+                              <span>Armar rol profesional</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="kubo-studio-role-btn"
+                          onClick={() => importInputRef.current?.click()}
+                          disabled={enhancingRole || submitting}
+                          title="Importar un archivo .md o .txt armado en Gemini o AI Studio"
+                        >
+                          <Upload size={12} />
+                          <span>Importar .md</span>
+                        </button>
+                        <input
+                          ref={importInputRef}
+                          type="file"
+                          accept=".md,.txt,text/markdown,text/plain"
+                          className="kubo-studio-file-input"
+                          onChange={(ev) => void handleImportMarkdown(ev)}
+                          aria-label="Importar rol desde archivo Markdown o texto"
+                        />
+                      </div>
+                    </div>
                     <textarea
+                      id="kubo-role-textarea"
                       rows={4}
                       value={role}
                       onChange={(e) => {
                         setRole(e.target.value);
+                        if (customShortRole) setCustomShortRole('');
+                        if (roleNotice) setRoleNotice(null);
                         if (error) setError(null);
                       }}
                       placeholder="Ej. Diseñar encuestas de satisfacción, redactar preguntas sin sesgo y analizar resultados en tablas claras"
                     />
-                  </label>
+                    {roleNotice && (
+                      <p
+                        className={`kubo-studio-inline-hint ${
+                          roleNotice.kind === 'warn' ? 'is-warn' : 'is-info'
+                        }`}
+                        role="status"
+                      >
+                        {roleNotice.text}
+                      </p>
+                    )}
+                  </div>
 
                   <label className="field-group kubo-studio-field">
                     <span>Personalidad y Tono</span>
@@ -462,7 +635,7 @@ export function CreateBotModal({
                 ) : (
                   <>
                     <Sparkles size={14} />
-                    <span>{isEdit ? 'Guardar cambios' : 'Crear Kubo'}</span>
+                    <span>{isEdit ? 'Guardar cambios' : 'Crear Kubi'}</span>
                   </>
                 )}
               </button>

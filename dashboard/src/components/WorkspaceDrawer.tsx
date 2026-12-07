@@ -38,7 +38,7 @@ export function collectBotFiles(
   readyFiles: ReadyFile[],
   activeTeam?: TeamConfig | null
 ): MergedBotFile[] {
-  const teamSlugs = activeTeam?.memberSlugs?.length ? activeTeam.memberSlugs : ['raul', 'jose'];
+  const teamSlugs = activeTeam?.memberSlugs?.length ? activeTeam.memberSlugs : [];
   const teamBots = teamSlugs
     .map((slug) => allBots.find((b) => b.slug === slug))
     .filter((b): b is BotInfo => Boolean(b));
@@ -222,13 +222,13 @@ export function WorkspaceDrawer({
   onMemorySaved,
 }: WorkspaceDrawerProps) {
   const teamMembers = useMemo<BotInfo[]>(() => {
-    const slugs = activeTeam?.memberSlugs?.length ? activeTeam.memberSlugs : ['raul', 'jose'];
+    const slugs = activeTeam?.memberSlugs?.length ? activeTeam.memberSlugs : [];
     return slugs
       .map((s) => allBots.find((b) => b.slug === s))
       .filter((b): b is BotInfo => Boolean(b));
   }, [activeTeam, allBots]);
 
-  const [teamMemorySlug, setTeamMemorySlug] = useState<string>('raul');
+  const [teamMemorySlug, setTeamMemorySlug] = useState<string>('');
   const [expandedFilePath, setExpandedFilePath] = useState<string | null>(null);
   const [previewCache, setPreviewCache] = useState<Record<string, string>>({});
   const [loadingPreviewPath, setLoadingPreviewPath] = useState<string | null>(null);
@@ -393,8 +393,8 @@ export function WorkspaceDrawer({
             <div className="fb-drawer-title-wrap">
               <strong>
                 {mode === 'team'
-                  ? activeTeam?.name ?? 'Equipo · Raúl + José'
-                  : bot?.name ?? 'Espacio del Bot'}
+                  ? activeTeam?.name ?? 'Equipo'
+                  : bot?.name ?? 'Espacio del Kubi'}
               </strong>
               <span>
                 {openTab === 'files' ? 'Entregables y descargas' : 'Contexto persistente'}
@@ -545,7 +545,7 @@ export function WorkspaceDrawer({
             <div className="ws-memory-intro">
               <div className="ws-memory-intro-row">
                 <p className="ws-memory-intro-title">
-                  Notas y preferencias que recuerda este Kubo
+                  Notas y preferencias que recuerda este Kubi
                 </p>
                 {!isEditingMemory && (
                   <div className="ws-memory-header-right">
@@ -604,7 +604,7 @@ export function WorkspaceDrawer({
                   }}
                   autoFocus
                   spellCheck
-                  placeholder="Escribí preferencias, datos útiles o recordatorios para este Kubo..."
+                  placeholder="Escribí preferencias, datos útiles o recordatorios para este Kubi..."
                 />
 
                 <div className="ws-memory-footer">
@@ -652,7 +652,7 @@ export function WorkspaceDrawer({
                       <p>Todavía no hay notas guardadas.</p>
                       <span>
                         Usá <strong>Editar</strong> para sumar preferencias, contexto o pendientes
-                        que {memoryTargetBot?.name ?? 'este Kubo'} recordará en cada charla.
+                        que {memoryTargetBot?.name ?? 'este Kubi'} recordará en cada charla.
                       </span>
                     </div>
                   ) : (
@@ -720,7 +720,7 @@ export function WorkspaceDrawer({
                 <div className="ws-memory-footer">
                   <p className="ws-memory-hint">
                     Se usa automáticamente en cada charla con{' '}
-                    {memoryTargetBot?.name ?? 'este Kubo'}. Nunca guardes claves ni tokens.
+                    {memoryTargetBot?.name ?? 'este Kubi'}. Nunca guardes claves ni tokens.
                   </p>
                 </div>
               </>

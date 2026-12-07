@@ -4,7 +4,15 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleChatApiRequest, HttpError, removeBotFromTeams } from './server/chatApi';
+import { GoogleGenAI, Type } from '@google/genai';
+import {
+  DEFAULT_MODEL,
+  generateWithFallback,
+  getGeminiConfig,
+  handleChatApiRequest,
+  HttpError,
+  removeBotFromTeams,
+} from './server/chatApi';
 
 const PALETTE = [
   '#38BDF8',
@@ -192,15 +200,8 @@ const DELIVERABLE_EXTENSIONS = new Set(['.xlsx', '.md', '.csv', '.pdf', '.txt', 
 // Archivos internos de coordinación que no son entregables para el usuario
 const INTERNAL_WORKSPACE_FILES = new Set(['ultimo_balance.json']);
 
-// Los 6 bots base del template público: se pueden editar, pero no eliminar desde la UI
-const BASE_BOT_SLUGS = new Set([
-  'asistente-personal',
-  'creador-contenido',
-  'investigador-grokar',
-  'organizador-descargas',
-  'raul',
-  'jose',
-]);
+// Bot base inicial del template público: se puede editar, pero no eliminar desde la UI
+const BASE_BOT_SLUGS = new Set(['asistente-personal']);
 
 function cleanSingleLine(value: unknown, max: number): string {
   if (typeof value !== 'string') return '';
@@ -212,23 +213,81 @@ function cleanSingleLine(value: unknown, max: number): string {
     .slice(0, max);
 }
 
+/** Limpia un rol posiblemente multi-línea (generado o importado desde .md) preservando su estructura. */
+function cleanMultilineRole(value: unknown, max = 12000): string {
+  if (typeof value !== 'string') return '';
+  const normalized = value
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .trim()
+    .slice(0, max);
+  // Evitar headings # o ## dentro del bloque para no romper las secciones de AGENTS.md
+  return normalized
+    .replace(/^#{1,2}\s+/gm, '### ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** Extrae un subtítulo corto y limpio (2-5 palabras) para la píldora 3D y cabecera del chat. */
+function deriveShortRole(rawRole: string): string {
+  const firstLine =
+    rawRole
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map((l) => l.replace(/^#+\s*/, '').replace(/^[-*•]\s*/, '').replace(/\*\*/g, '').trim())
+      .find((l) => l.length > 0) ?? '';
+  const stripped = firstLine
+    .replace(/^(?:Sos|Soy|Eres)\s+[^,.—–:\-]{1,42}[,.—–:\-]\s*/i, '')
+    .replace(/^(?:Sos|Soy|Eres)\s+(?:un|una)?\s*/i, '')
+    .replace(
+      /^(?:especialista|asistente|experto|experta|bot)\s+(?:personal\s+)?(?:(?:dedicado|dedicada|enfocado|enfocada|especializado|especializada)\s+(?:a|en)\b|en\b)\s*[:;\-—–]?\s*/i,
+      ''
+    )
+    .replace(/^tu\s+(?:rol|misión|objetivo)\s+es\s*/i, '')
+    .replace(/^[:;\-—–,\s]+/, '')
+    .trim();
+  if (!stripped) return 'Especialista personal';
+  const clause = stripped.split(/[.·•;:|]/)[0]?.trim() || stripped;
+  const words = clause.split(/\s+/).filter(Boolean).slice(0, 5);
+  const joined = words.join(' ').replace(/[,.;:]+$/, '');
+  const capitalized = joined.charAt(0).toUpperCase() + joined.slice(1);
+  return capitalized.length <= 42 ? capitalized : `${capitalized.slice(0, 40).trimEnd()}…`;
+}
+
+function formatRoleSectionBody(name: string, role: string, isGeneratedFormat: boolean): string {
+  const trimmed = role.trim();
+  const isMultiline = trimmed.includes('\n');
+  const alreadyAddressed = /^(?:Sos|Eres|Actuá|Actúa|Tu rol|###)/i.test(trimmed);
+  if (isMultiline || alreadyAddressed) {
+    return trimmed;
+  }
+  if (isGeneratedFormat) {
+    return `Sos **${name}**, especialista dedicado a: ${trimmed}`;
+  }
+  return trimmed;
+}
+
 function parseEditableFields(markdown: string, slug: string) {
   const titleMatch = markdown.match(/^#\s+(?:Bot:\s*)?(.+)$/m);
   const name = titleMatch ? titleMatch[1].trim() : titleFromSlug(slug);
-  const roleSec = markdown.match(/##\s+Rol[^\n]*\r?\n+([^\n#][^\n]*)/i);
-  const roleParagraph = roleSec ? roleSec[1].trim() : '';
-  const generated = roleParagraph.match(/especialista dedicado a:\s*(.+)$/i);
-  const role = generated ? generated[1].trim() : roleParagraph.replace(/\*\*/g, '').trim();
+  const roleSec = markdown.match(/##\s+Rol[^\n]*\r?\n+([\s\S]*?)(?=\r?\n##\s+|$)/i);
+  const roleBlock = roleSec ? roleSec[1].trim() : '';
+  const generated = !roleBlock.includes('\n')
+    ? roleBlock.match(/especialista dedicado a:\s*(.+)$/i)
+    : null;
+  const role = generated
+    ? generated[1].trim()
+    : roleBlock.replace(/^Sos \*\*[^*]+\*\*, especialista dedicado a:\s*/i, '').trim();
   const persSec = markdown.match(/##\s+Personalidad[^\n]*\r?\n+-\s*([^\n]+)/i);
   const personality = persSec ? persSec[1].trim() : '';
   return { name, role, personality, isGenerated: Boolean(generated) };
 }
 
-/** Edita AGENTS.md de forma quirúrgica: solo título, párrafo de Rol y primer bullet de Personalidad. */
+/** Edita AGENTS.md de forma quirúrgica: título, sección completa de Rol y primer bullet de Personalidad. */
 function applyAgentsEdit(
   markdown: string,
   slug: string,
-  next: { name: string; role: string; personality: string }
+  next: { name: string; role: string; personality: string; shortRole?: string }
 ): string {
   const orig = parseEditableFields(markdown, slug);
   let out = markdown || `# Bot: ${next.name || titleFromSlug(slug)}\n`;
@@ -244,17 +303,22 @@ function applyAgentsEdit(
   }
 
   if (next.role && next.role !== orig.role) {
-    const paragraph = orig.isGenerated || !orig.role
-      ? `Sos **${name}**, especialista dedicado a: ${next.role}`
-      : next.role;
-    if (/##\s+Rol[^\n]*\r?\n+[^\n#][^\n]*/i.test(out)) {
-      out = out.replace(/(##\s+Rol[^\n]*\r?\n+)[^\n#][^\n]*/i, (_m, heading: string) => `${heading}${paragraph}`);
+    const roleBody = formatRoleSectionBody(name, next.role, orig.isGenerated || !orig.role);
+    if (/##\s+Rol[^\n]*\r?\n+[\s\S]*?(?=\r?\n##\s+|$)/i.test(out)) {
+      out = out.replace(
+        /(##\s+Rol[^\n]*\r?\n+)[\s\S]*?(?=\r?\n##\s+|$)/i,
+        (_m, heading: string) => `${heading}${roleBody}\n`
+      );
     } else {
-      out = out.replace(/^(#\s+.+\r?\n)/m, (_m, title: string) => `${title}\n## Rol y Especialidad\n${paragraph}\n`);
+      out = out.replace(
+        /^(#\s+.+\r?\n)/m,
+        (_m, title: string) => `${title}\n## Rol y Especialidad\n${roleBody}\n`
+      );
     }
+    const missionLabel = next.shortRole || deriveShortRole(next.role);
     out = out.replace(
       /(Ejecutar con rigor todo lo relacionado con:\s*)[^\n]+/,
-      (_m, prefix: string) => `${prefix}${next.role}`
+      (_m, prefix: string) => `${prefix}${missionLabel}`
     );
   }
 
@@ -264,10 +328,10 @@ function applyAgentsEdit(
         /(##\s+Personalidad[^\n]*\r?\n+-\s*)[^\n]+/i,
         (_m, prefix: string) => `${prefix}${next.personality}`
       );
-    } else if (/##\s+Rol[^\n]*\r?\n+[^\n#][^\n]*/i.test(out)) {
+    } else if (/##\s+Rol[^\n]*\r?\n+[\s\S]*?(?=\r?\n##\s+|$)/i.test(out)) {
       out = out.replace(
-        /(##\s+Rol[^\n]*\r?\n+[^\n#][^\n]*)/i,
-        (_m, block: string) => `${block}\n\n## Personalidad y Tono\n- ${next.personality}`
+        /(##\s+Rol[^\n]*\r?\n+[\s\S]*?)(?=\r?\n##\s+|$)/i,
+        (_m, block: string) => `${block.trimEnd()}\n\n## Personalidad y Tono\n- ${next.personality}\n`
       );
     } else {
       out = `${out.trimEnd()}\n\n## Personalidad y Tono\n- ${next.personality}\n`;
@@ -442,6 +506,10 @@ async function readBotsAndFiles(repoRoot: string, botsDir: string) {
           : undefined;
       const updatedAt =
         typeof rawStatus.updatedAt === 'string' ? rawStatus.updatedAt : null;
+      const shortRole =
+        typeof rawStatus.shortRole === 'string' && rawStatus.shortRole.trim()
+          ? cleanSingleLine(rawStatus.shortRole, 60)
+          : undefined;
 
       let balanceSummary: string | undefined;
       try {
@@ -507,7 +575,8 @@ async function readBotsAndFiles(repoRoot: string, botsDir: string) {
       return {
         slug,
         name,
-        role,
+        role: shortRole || role,
+        ...(shortRole ? { shortRole } : {}),
         editableRole: editable.role,
         personality: editable.personality,
         isBase: BASE_BOT_SLUGS.has(slug),
@@ -590,15 +659,123 @@ function botsLiveApiPlugin(): Plugin {
       );
       if (handledByChat) return;
 
+      // POST /api/bots/enhance-role (Generador automático de rol profesional con Gemini 4 Hydrogen)
+      if (urlObj.pathname === '/api/bots/enhance-role' && req.method === 'POST') {
+        const sendJsonRes = (status: number, payload: unknown) => {
+          res.statusCode = status;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(payload));
+        };
+
+        const body = await readJsonBody(req);
+        const name = cleanSingleLine(body.name, 80);
+        const idea = cleanMultilineRole(body.idea, 2500);
+        const tone = cleanSingleLine(body.tone, 240);
+
+        if (!name && !idea) {
+          sendJsonRes(400, {
+            error: 'Escribí al menos un nombre o una idea breve para armar el rol profesional.',
+          });
+          return;
+        }
+
+        const { apiKey: serverKey } = await getGeminiConfig(repoRoot, req);
+        const bodyKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+        const apiKey = serverKey || bodyKey;
+
+        if (!apiKey) {
+          sendJsonRes(400, {
+            error:
+              'Configurá tu API Key de Gemini para usar el generador automático, o pegá tu rol manualmente.',
+          });
+          return;
+        }
+
+        const ai = new GoogleGenAI({ apiKey });
+        const metaPrompt = [
+          'Sos un Arquitecto de Agentes de IA experto en diseñar prompts de sistema sobrios, concretos y confiables.',
+          'Transformá el pedido breve del usuario en una especificación profesional lista para pegar en un agente Kubi.',
+          '',
+          `Nombre del agente: ${name || '(sin definir todavía)'}`,
+          `Idea o rol inicial: ${idea || name}`,
+          tone ? `Tono preferido actual: ${tone}` : 'Tono preferido actual: (sin preferencia específica)',
+          '',
+          'Devolvé EXCLUSIVAMENTE un objeto JSON válido con estas 3 claves exactas:',
+          '1. "shortRole": título breve de 2 a 4 palabras para mostrar en la píldora debajo del avatar y cabecera del chat (ej. "Coach de Inglés Laboral", "Nutricionista Deportivo", "Contador Personal"). Sin emojis ni punto final.',
+          '2. "professionalRole": instrucciones claras, concretas y sin humo en español rioplatense (entre 100 y 160 palabras, redactadas en segunda persona "Sos..." o directa). Debe definir:',
+          '   - Especialidad real y alcance concreto.',
+          '   - Cómo razonar paso a paso antes de responder.',
+          '   - Regla anti-alucinación explícita: si faltan datos clave o métricas del usuario, preguntar primero en lugar de inventar.',
+          '   - Qué entregables útiles puede crear y guardar usando la herramienta `guardar_archivo_workspace` (por ejemplo `.md`, `.csv`, `.xlsx`, planes, checklists o tablas según el rubro).',
+          '3. "suggestedTone": una sola línea corta y natural describiendo la personalidad y tono ideal (ej. "Cercana, exigente en lo técnico y directa en español rioplatense").',
+        ].join('\n');
+
+        const { response, usedModel } = await generateWithFallback(
+          ai,
+          DEFAULT_MODEL,
+          metaPrompt,
+          {
+            temperature: 0.45,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                shortRole: { type: Type.STRING },
+                professionalRole: { type: Type.STRING },
+                suggestedTone: { type: Type.STRING },
+              },
+              required: ['shortRole', 'professionalRole', 'suggestedTone'],
+            },
+          }
+        );
+
+        const rawText = (response.text ?? '').trim();
+        const cleanedJson = rawText
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(cleanedJson) as Record<string, unknown>;
+        } catch {
+          throw new HttpError(502, 'Gemini devolvió un formato inesperado. Intentá de nuevo.');
+        }
+
+        const professionalRole = cleanMultilineRole(parsed.professionalRole, 4000);
+        const shortRole =
+          cleanSingleLine(parsed.shortRole, 48).replace(/[.]+$/, '') ||
+          deriveShortRole(professionalRole || idea || name);
+        const suggestedTone =
+          cleanSingleLine(parsed.suggestedTone, 200) ||
+          tone ||
+          'Cercana, clara y profesional en español rioplatense.';
+
+        if (!professionalRole) {
+          throw new HttpError(502, 'No se pudo generar el rol profesional. Intentá de nuevo.');
+        }
+
+        sendJsonRes(200, {
+          ok: true,
+          shortRole,
+          professionalRole,
+          suggestedTone,
+          modelUsed: usedModel,
+        });
+        return;
+      }
+
       // POST /api/bots (Crear bot nuevo con AGENTS.md especializado y Designer Toy 3D único)
       if (urlObj.pathname === '/api/bots' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        const name = typeof body.name === 'string' ? body.name.trim() : '';
-        const role = typeof body.role === 'string' ? body.role.trim() : '';
+        const name = cleanSingleLine(body.name, 60);
+        const role = cleanMultilineRole(body.role, 12000);
+        const shortRole =
+          cleanSingleLine(body.shortRole, 60) || deriveShortRole(role);
         const personality =
-          typeof body.personality === 'string' && body.personality.trim()
-            ? body.personality.trim()
-            : 'Cercana, clara y profesional en español rioplatense.';
+          cleanSingleLine(body.personality, 300) ||
+          'Cercana, clara y profesional en español rioplatense.';
         const rawColor = typeof body.color === 'string' ? body.color.trim() : '';
         const color = /^#[0-9A-Fa-f]{6}$/.test(rawColor) ? rawColor.toUpperCase() : '#6366F1';
 
@@ -637,11 +814,13 @@ function botsLiveApiPlugin(): Plugin {
 
         await fs.mkdir(path.join(botPath, 'workspace'), { recursive: true });
 
+        const roleSectionBody = formatRoleSectionBody(name, role, true);
+
         const agentsContent = [
           `# Bot: ${name}`,
           '',
           '## Rol y Especialidad',
-          `Sos **${name}**, especialista dedicado a: ${role}`,
+          roleSectionBody,
           '',
           '## Personalidad y Tono',
           `- ${personality}`,
@@ -649,7 +828,7 @@ function botsLiveApiPlugin(): Plugin {
           '- Cuando corresponda, estructurá tus respuestas con listas, pasos concretos o tablas Markdown fáciles de leer.',
           '',
           '## Misión y Tareas Principales',
-          `- Ejecutar con rigor todo lo relacionado con: ${role}`,
+          `- Ejecutar con rigor todo lo relacionado con: ${shortRole}`,
           '- Pedir únicamente la información mínima necesaria si falta contexto clave antes de entregar resultados finales.',
           '- Guardar preferencias y decisiones importantes del usuario en `memoria.md` usando la herramienta `guardar_memoria`.',
           '',
@@ -672,7 +851,7 @@ function botsLiveApiPlugin(): Plugin {
           '- (Sin preferencias registradas todavía.)',
           '',
           '## Contexto activo',
-          `- Especialidad configurada: ${role}`,
+          `- Especialidad configurada: ${shortRole}`,
           '',
           '## Aprendizajes y decisiones',
           '- (Sin registros todavía.)',
@@ -689,6 +868,7 @@ function botsLiveApiPlugin(): Plugin {
           color,
           shape: pickShape(slug),
           accessory: 'none',
+          shortRole,
           bodyType: visual.bodyType,
           faceStyle: visual.faceStyle,
           headAccessory: visual.headAccessory,
@@ -761,7 +941,8 @@ function botsLiveApiPlugin(): Plugin {
         // PUT
         const body = await readJsonBody(req);
         const name = cleanSingleLine(body.name, 60);
-        const role = cleanSingleLine(body.role, 1500);
+        const role = cleanMultilineRole(body.role, 12000);
+        const explicitShortRole = cleanSingleLine(body.shortRole, 60);
         const personality = cleanSingleLine(body.personality, 300);
         if (!name || !role) {
           sendJsonRes(400, { error: 'El nombre y el rol del bot son obligatorios.' });
@@ -775,7 +956,13 @@ function botsLiveApiPlugin(): Plugin {
         } catch {
           agentsMd = '';
         }
-        const nextMd = applyAgentsEdit(agentsMd, slug, { name, role, personality });
+        const resolvedShortRole = explicitShortRole || deriveShortRole(role);
+        const nextMd = applyAgentsEdit(agentsMd, slug, {
+          name,
+          role,
+          personality,
+          shortRole: resolvedShortRole,
+        });
         if (nextMd !== agentsMd) {
           await fs.writeFile(agentsPath, nextMd, 'utf-8');
         }
@@ -786,6 +973,9 @@ function botsLiveApiPlugin(): Plugin {
           rawStatus = JSON.parse(await fs.readFile(statusPath, 'utf-8')) as Record<string, unknown>;
         } catch {
           rawStatus = { state: 'idle', currentTask: 'En espera de instrucciones', progress: 0 };
+        }
+        if (explicitShortRole || nextMd !== agentsMd) {
+          rawStatus.shortRole = resolvedShortRole;
         }
         const rawColor = typeof body.color === 'string' ? body.color.trim() : '';
         if (/^#[0-9A-Fa-f]{6}$/.test(rawColor)) rawStatus.color = rawColor.toUpperCase();

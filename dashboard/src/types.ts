@@ -60,6 +60,8 @@ export interface BotInfo {
   slug: string;
   name: string;
   role: string;
+  /** Subtítulo corto (2-4 palabras) para la píldora 3D y cabecera */
+  shortRole?: string;
   /** Rol editable (sin el prefijo "Sos X, especialista dedicado a:") */
   editableRole?: string;
   personality?: string;

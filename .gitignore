@@ -24,27 +24,25 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 
-# Ignorar bots privados/personalizados creados por el usuario
-# (dejar visibles en la plantilla pública únicamente los 6 bots base de ejemplo)
+# Ignorar Kubis privados/personalizados creados por el usuario
+# (dejar visible en la plantilla pública únicamente el Kubi inicial Asistente Personal)
 bots/*
 !bots/asistente-personal/
-!bots/creador-contenido/
-!bots/investigador-grokar/
-!bots/organizador-descargas/
-!bots/raul/
-!bots/jose/
 
-# Ignorar memorias personales, estados locales, historiales de chat y archivos de trabajo
+# Ignorar memorias personales, estados locales, historiales de chat, equipos y archivos de trabajo
 **/memoria.md
 **/status.json
 **/chat_history.json
 bots/team_chat_history.json
 bots/pipeline_events.json
 teams/
+bots/*/workspace/*
+!bots/*/workspace/.gitkeep
 **/workspace/*
 !**/.gitkeep
 
-# Dashboard 3D (dependencias y compilados locales)
+# Dependencias y compilados locales (Node / Dashboard 3D)
+node_modules/
 dashboard/node_modules/
 dashboard/dist/
 dashboard/.vite/

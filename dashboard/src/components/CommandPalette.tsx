@@ -34,7 +34,7 @@ interface CommandPaletteProps {
 
 interface PaletteItem {
   id: string;
-  group: 'Acciones rápidas' | 'Kubos' | 'Equipos';
+  group: 'Acciones rápidas' | 'Kubis' | 'Equipos';
   title: string;
   subtitle?: string;
   keywords: string;
@@ -101,12 +101,12 @@ export function CommandPalette({
       {
         id: 'action-vault',
         group: 'Acciones rápidas',
-        title: viewMode === 'swarm' ? 'Volver al chat' : 'Abrir Tu baúl de Kubos',
+        title: viewMode === 'swarm' ? 'Volver al chat' : 'Abrir Tu baúl de Kubis',
         subtitle:
           viewMode === 'swarm'
             ? 'Regresar a la conversación activa'
-            : 'Vista 3D de todos tus Kubos en el escenario',
-        keywords: 'baul kubos swarm 3d escenario galeria vista',
+            : 'Vista 3D de todos tus Kubis en el escenario',
+        keywords: 'baul kubis kubi swarm 3d escenario galeria vista',
         icon: viewMode === 'swarm' ? <MessageSquare size={15} /> : <LayoutGrid size={15} />,
         onSelect: () => {
           onToggleSwarm();
@@ -116,9 +116,9 @@ export function CommandPalette({
       {
         id: 'action-create-bot',
         group: 'Acciones rápidas',
-        title: 'Crear nuevo Kubo',
+        title: 'Crear nuevo Kubi',
         subtitle: 'Diseñar un especialista nuevo con identidad 3D única',
-        keywords: 'crear nuevo bot kubo especialista agregar +',
+        keywords: 'crear nuevo bot kubi especialista agregar +',
         icon: <Plus size={15} />,
         onSelect: () => {
           onOpenCreateBot();
@@ -129,8 +129,8 @@ export function CommandPalette({
         id: 'action-create-team',
         group: 'Acciones rápidas',
         title: 'Crear nuevo Equipo',
-        subtitle: 'Combinar 2 o más Kubos para colaborar juntos',
-        keywords: 'crear nuevo equipo team grupo colaborar',
+        subtitle: 'Combinar 2 o más Kubis para colaborar juntos',
+        keywords: 'crear nuevo equipo team grupo colaborar kubis',
         icon: <Users size={15} />,
         onSelect: () => {
           onOpenCreateTeam();
@@ -172,10 +172,10 @@ export function CommandPalette({
 
     const botItems: PaletteItem[] = bots.map((b) => ({
       id: `bot-${b.slug}`,
-      group: 'Kubos',
+      group: 'Kubis',
       title: b.name,
       subtitle: shortBotRole(b.role),
-      keywords: `${b.name} ${b.slug} ${b.role} bot kubo especialista`,
+      keywords: `${b.name} ${b.slug} ${b.role} bot kubi especialista`,
       icon: <BotAvatar bot={b} size={24} />,
       onSelect: () => {
         onSelectBot(b.slug);
@@ -195,7 +195,7 @@ export function CommandPalette({
         subtitle: memberNames || `${t.memberSlugs.length} integrantes`,
         keywords: `${t.name} ${t.id} ${memberNames} ${t.routingRule ?? ''} equipo team`,
         icon: <TeamBotAvatar members={members} size={24} />,
-        badge: `${t.memberSlugs.length} Kubos`,
+        badge: `${t.memberSlugs.length} Kubis`,
         onSelect: () => {
           onSelectTeam(t.id);
           onClose();
@@ -246,7 +246,7 @@ export function CommandPalette({
 
   const groups: Array<{ label: PaletteItem['group']; items: Array<{ item: PaletteItem; index: number }> }> =
     [];
-  const groupOrder: Array<PaletteItem['group']> = ['Acciones rápidas', 'Kubos', 'Equipos'];
+  const groupOrder: Array<PaletteItem['group']> = ['Acciones rápidas', 'Kubis', 'Equipos'];
   let runningIdx = 0;
   for (const g of groupOrder) {
     const matching = filteredItems.filter((i) => i.group === g);
@@ -306,7 +306,7 @@ export function CommandPalette({
             className="kubo-cmd-input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar Kubo, equipo o acción rápida..."
+            placeholder="Buscar Kubi, equipo o acción rápida..."
             aria-label="Buscar comando"
             autoComplete="off"
             spellCheck={false}

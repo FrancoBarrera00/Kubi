@@ -551,15 +551,15 @@ export function ChatPanel({
   };
 
   const teamMembers = useMemo<BotInfo[]>(() => {
-    const slugs = activeTeam?.memberSlugs?.length ? activeTeam.memberSlugs : ['raul', 'jose'];
+    const slugs = activeTeam?.memberSlugs?.length ? activeTeam.memberSlugs : [];
     return slugs
       .map((s) => allBots.find((b) => b.slug === s))
       .filter((b): b is BotInfo => Boolean(b));
   }, [activeTeam, allBots]);
 
-  const effectiveTeamId = activeTeam?.id ?? 'raul-jose';
+  const effectiveTeamId = activeTeam?.id ?? '';
   const effectiveTeamName =
-    activeTeam?.name ?? (teamMembers.map((m) => m.name).join(' + ') || 'Raúl + José');
+    activeTeam?.name ?? (teamMembers.map((m) => m.name).join(' + ') || 'Equipo');
 
   const historyQuery =
     mode === 'team'
@@ -1267,7 +1267,7 @@ export function ChatPanel({
     const info = classifyLiveProgress(bot?.status.currentTask, lastSentHadUploads);
     return {
       ...info,
-      speakerName: bot?.name ?? 'Kubo',
+      speakerName: bot?.name ?? 'Kubi',
       fullLabel: info.label,
     };
   }, [mode, activeBusyMember, lastSentHadUploads, effectiveTeamName, bot?.status.currentTask, bot?.name]);

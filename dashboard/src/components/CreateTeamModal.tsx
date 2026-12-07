@@ -56,7 +56,7 @@ export function CreateTeamModal({ bots, initial, onCreated, onClose }: CreateTea
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (selectedSlugs.length < 2) {
-      setError('Elegí al menos 2 bots para formar un equipo.');
+      setError('Elegí al menos 2 Kubis para formar un equipo.');
       return;
     }
 
@@ -98,7 +98,7 @@ export function CreateTeamModal({ bots, initial, onCreated, onClose }: CreateTea
             <div>
               <h2>{isEdit ? `Editar equipo ${initial?.name ?? ''}` : 'Crear Equipo'}</h2>
               <p className="modal-slug">
-                Uní 2 o más bots en un chat colaborativo encadenado
+                Uní 2 o más Kubis en un chat colaborativo encadenado
               </p>
             </div>
           </div>
@@ -159,7 +159,7 @@ export function CreateTeamModal({ bots, initial, onCreated, onClose }: CreateTea
               rows={2}
               value={routingRule}
               onChange={(e) => setRoutingRule(e.target.value)}
-              placeholder="Ej. Raúl se encarga de los números y Sofía diseña la encuesta"
+              placeholder="Ej. Un Kubi investiga y otro redacta el informe final"
             />
           </label>
 

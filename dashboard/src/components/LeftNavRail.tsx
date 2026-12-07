@@ -127,16 +127,16 @@ export function LeftNavRail({
   return (
     <aside
       className={`fb-sidebar ${collapsed ? 'is-collapsed' : ''}`}
-      aria-label="Navegación principal de Kubo"
+      aria-label="Navegación principal de Kubi"
       aria-hidden={collapsed || undefined}
     >
-      {/* Marca Kubo e indicador de conexión + botón colapsar sidebar */}
+      {/* Marca Kubi e indicador de conexión + botón colapsar sidebar */}
       <div className="fb-sidebar-brand">
         <div className="fb-brand-mark">
           <Sparkles size={15} />
         </div>
         <div className="fb-brand-copy">
-          <span className="fb-brand-title">Kubo</span>
+          <span className="fb-brand-title">Kubi</span>
           <span className="fb-brand-status">
             <span className={`rail-live-dot ${connected ? 'online' : 'offline'}`} />
             {connected ? 'En línea · tiempo real' : 'Reconectando...'}
@@ -164,8 +164,8 @@ export function LeftNavRail({
             type="button"
             className={`fb-section-add-btn fb-vault-icon-btn ${viewMode === 'swarm' ? 'active' : ''}`}
             onClick={onToggleSwarm}
-            title={viewMode === 'swarm' ? 'Volver al chat' : 'Abrir Tu baúl de Kubos'}
-            aria-label={viewMode === 'swarm' ? 'Volver al chat' : 'Abrir Tu baúl de Kubos'}
+            title={viewMode === 'swarm' ? 'Volver al chat' : 'Abrir Tu baúl de Kubis'}
+            aria-label={viewMode === 'swarm' ? 'Volver al chat' : 'Abrir Tu baúl de Kubis'}
             aria-pressed={viewMode === 'swarm'}
           >
             <LayoutGrid size={13} strokeWidth={2.2} />
@@ -174,8 +174,8 @@ export function LeftNavRail({
             type="button"
             className="fb-section-add-btn"
             onClick={onOpenCreateBot}
-            title="Crear nuevo bot"
-            aria-label="Crear nuevo bot"
+            title="Crear nuevo Kubi"
+            aria-label="Crear nuevo Kubi"
           >
             <Plus size={14} strokeWidth={2.4} />
           </button>
@@ -279,7 +279,19 @@ export function LeftNavRail({
       </div>
 
       <div className="fb-sidebar-modes fb-teams-scroll">
-        {teams.map((team) => {
+        {teams.length === 0 ? (
+          <p
+            style={{
+              margin: '6px 10px',
+              fontSize: '11.5px',
+              lineHeight: 1.45,
+              opacity: 0.62,
+            }}
+          >
+            Sin equipos aún. Creá otro Kubi y unilos con +.
+          </p>
+        ) : (
+          teams.map((team) => {
           const members = team.memberSlugs
             .map((slug) => bots.find((b) => b.slug === slug))
             .filter((b): b is BotInfo => Boolean(b));
@@ -316,9 +328,7 @@ export function LeftNavRail({
               <span className="fb-bot-row-meta">
                 <strong className="fb-bot-row-name">{team.name}</strong>
                 <span className="fb-bot-row-sub">
-                  {team.id === 'raul-jose'
-                    ? 'Excel → Inversión 2027'
-                    : `${team.memberSlugs.length} bots en equipo`}
+                  {`${team.memberSlugs.length} Kubis en equipo`}
                 </span>
               </span>
             </button>
@@ -329,14 +339,15 @@ export function LeftNavRail({
                 aria-label={`Opciones de ${team.name}`}
                 title="Opciones"
                 onMouseDown={(e) => e.stopPropagation()}
-                onClick={(e) => openMenu(e, 'team', team.id, !team.isDefault && team.id !== 'raul-jose')}
+                onClick={(e) => openMenu(e, 'team', team.id, !team.isDefault)}
               >
                 <MoreHorizontal size={15} />
               </button>
             )}
             </div>
           );
-        })}
+        })
+        )}
       </div>
 
       {/* Pie fijo: Estado de API Key y Modelo + Interruptor Modo Claro / Oscuro */}

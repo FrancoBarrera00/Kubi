@@ -8306,9 +8306,7 @@ body,
 }
 
 .kubo-studio-role-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-block;
   max-width: 100%;
   padding: 5px 12px;
   border-radius: 999px;
@@ -8319,7 +8317,9 @@ body,
   font-weight: 550;
   line-height: 1.35;
   text-align: center;
-  word-break: break-word;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .kubo-studio-orbit-hint {
@@ -8426,11 +8426,89 @@ body,
   gap: 7px;
 }
 
-.kubo-studio-field > span {
+.kubo-studio-field > span,
+.kubo-studio-field-head > label {
   font-size: 12px;
   font-weight: 600;
   color: #cbd5e1;
   letter-spacing: -0.005em;
+}
+
+.kubo-studio-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kubo-studio-role-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kubo-studio-role-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.72);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.kubo-studio-role-btn:hover:not(:disabled) {
+  border-color: rgba(148, 163, 184, 0.45);
+  background: rgba(30, 41, 59, 0.9);
+  color: #f8fafc;
+}
+
+.kubo-studio-role-btn.is-primary {
+  border-color: rgba(var(--studio-accent-rgb, 56, 189, 248), 0.36);
+  background: rgba(var(--studio-accent-rgb, 56, 189, 248), 0.12);
+  color: #e2e8f0;
+}
+
+.kubo-studio-role-btn.is-primary:hover:not(:disabled) {
+  border-color: var(--studio-accent, #38bdf8);
+  background: rgba(var(--studio-accent-rgb, 56, 189, 248), 0.22);
+  color: #ffffff;
+}
+
+.kubo-studio-role-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.kubo-studio-file-input {
+  display: none;
+}
+
+.kubo-studio-inline-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+
+.kubo-studio-inline-hint.is-info {
+  background: rgba(var(--studio-accent-rgb, 56, 189, 248), 0.1);
+  border: 1px solid rgba(var(--studio-accent-rgb, 56, 189, 248), 0.24);
+  color: #cbd5e1;
+}
+
+.kubo-studio-inline-hint.is-warn {
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  color: #fde68a;
 }
 
 .kubo-studio-field input[type='text'],
@@ -8559,8 +8637,45 @@ body,
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
 }
 
-[data-theme="light"] .kubo-studio-field > span {
+[data-theme="light"] .kubo-studio-field > span,
+[data-theme="light"] .kubo-studio-field-head > label {
   color: #334155;
+}
+
+[data-theme="light"] .kubo-studio-role-btn {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  color: #334155;
+}
+
+[data-theme="light"] .kubo-studio-role-btn:hover:not(:disabled) {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-studio-role-btn.is-primary {
+  background: rgba(var(--studio-glow-rgb, 6, 182, 212), 0.1);
+  border-color: rgba(var(--studio-accent-rgb, 6, 182, 212), 0.34);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-studio-role-btn.is-primary:hover:not(:disabled) {
+  background: rgba(var(--studio-glow-rgb, 6, 182, 212), 0.18);
+  border-color: var(--studio-accent, #06b6d4);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-studio-inline-hint.is-info {
+  background: rgba(var(--studio-glow-rgb, 6, 182, 212), 0.08);
+  border-color: rgba(var(--studio-accent-rgb, 6, 182, 212), 0.24);
+  color: #334155;
+}
+
+[data-theme="light"] .kubo-studio-inline-hint.is-warn {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(217, 119, 6, 0.3);
+  color: #92400e;
 }
 
 [data-theme="light"] .kubo-studio-field input[type='text'],
@@ -8610,4 +8725,257 @@ body,
   .kubo-studio-orbit-hint {
     display: none;
   }
+}
+
+
+/* ==========================================================================
+   Vitrina 3D Coleccionable — Tu baúl de Kubis (Escenario B)
+   ========================================================================== */
+
+.stage-viewport.vitrina-viewport {
+  background: radial-gradient(
+    ellipse 74% 64% at 50% 48%,
+    #0d111a 0%,
+    #090c14 56%,
+    #07090f 100%
+  );
+}
+
+[data-theme="light"] .stage-viewport.vitrina-viewport {
+  background: radial-gradient(
+    ellipse 74% 64% at 50% 48%,
+    #ffffff 0%,
+    #f9fafb 54%,
+    #f2f4f7 100%
+  );
+}
+
+/* Plaquita minimalista en el borde frontal inferior de cada cubículo ocupado */
+.vitrina-plaque {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 124px;
+  max-width: 196px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: rgba(15, 19, 28, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+  pointer-events: auto;
+  cursor: pointer;
+  will-change: transform, opacity;
+  z-index: 6;
+  transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.vitrina-plaque:hover,
+.vitrina-plaque.active {
+  background: rgba(19, 25, 38, 0.88);
+  border-color: color-mix(in srgb, var(--plaque-accent, #38bdf8) 52%, transparent);
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.45),
+    0 0 18px color-mix(in srgb, var(--plaque-accent, #38bdf8) 18%, transparent);
+}
+
+.vitrina-plaque-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.vitrina-plaque-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.vitrina-plaque-dot.pulsing {
+  animation: vitrinaDotPulse 1.5s ease-in-out infinite;
+}
+
+@keyframes vitrinaDotPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.38);
+    opacity: 0.72;
+  }
+}
+
+.vitrina-plaque-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vitrina-plaque-role {
+  font-size: 10.5px;
+  color: #94a3b8;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 174px;
+}
+
+[data-theme="light"] .vitrina-plaque {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="light"] .vitrina-plaque:hover,
+[data-theme="light"] .vitrina-plaque.active {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: color-mix(in srgb, var(--plaque-accent, #0284c7) 48%, transparent);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
+}
+
+[data-theme="light"] .vitrina-plaque-name {
+  color: #0f172a;
+}
+
+[data-theme="light"] .vitrina-plaque-role {
+  color: #64748b;
+}
+
+/* Botón flotante minimalista "+ Crear Kubi" en cubículos vacíos */
+.vitrina-empty-cta {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px dashed rgba(203, 213, 225, 0.28);
+  color: rgba(226, 232, 240, 0.86);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  pointer-events: auto;
+  cursor: pointer;
+  will-change: transform, opacity;
+  z-index: 6;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.vitrina-empty-cta:hover,
+.vitrina-empty-cta.hovered {
+  background: rgba(56, 189, 248, 0.14);
+  border-style: solid;
+  border-color: rgba(56, 189, 248, 0.52);
+  color: #f8fafc;
+  box-shadow: 0 8px 22px rgba(2, 132, 199, 0.22);
+}
+
+[data-theme="light"] .vitrina-empty-cta {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(100, 116, 139, 0.32);
+  color: #334155;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="light"] .vitrina-empty-cta:hover,
+[data-theme="light"] .vitrina-empty-cta.hovered {
+  background: rgba(255, 255, 255, 0.96);
+  border-style: solid;
+  border-color: rgba(2, 132, 199, 0.45);
+  color: #0f172a;
+  box-shadow: 0 8px 20px rgba(2, 132, 199, 0.14);
+}
+
+/* Barra compacta de acciones rápidas al hacer clic en un Kubi */
+.vitrina-quick-actions {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 12px;
+  background: rgba(13, 18, 30, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  pointer-events: auto;
+  will-change: transform, opacity;
+  z-index: 9;
+}
+
+.vitrina-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.vitrina-quick-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.vitrina-quick-btn.primary {
+  background: rgba(56, 189, 248, 0.16);
+  color: #f8fafc;
+}
+
+.vitrina-quick-btn.primary:hover {
+  background: rgba(56, 189, 248, 0.28);
+}
+
+[data-theme="light"] .vitrina-quick-actions {
+  background: rgba(255, 255, 255, 0.95);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="light"] .vitrina-quick-btn {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.1);
+  color: #1e293b;
+}
+
+[data-theme="light"] .vitrina-quick-btn:hover {
+  background: rgba(15, 23, 42, 0.09);
+  color: #0f172a;
+}
+
+[data-theme="light"] .vitrina-quick-btn.primary {
+  background: rgba(2, 132, 199, 0.1);
+  color: #0369a1;
+}
+
+[data-theme="light"] .vitrina-quick-btn.primary:hover {
+  background: rgba(2, 132, 199, 0.18);
 }

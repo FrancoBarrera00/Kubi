@@ -14,7 +14,7 @@ class RootErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('[Kubo RootErrorBoundary]', error, info.componentStack);
+    console.error('[Kubi RootErrorBoundary]', error, info.componentStack);
   }
 
   render() {
@@ -29,7 +29,7 @@ class RootErrorBoundary extends Component<
             minHeight: '100vh',
           }}
         >
-          <h2>Error de renderizado en Kubo</h2>
+          <h2>Error de renderizado en Kubi</h2>
           <pre style={{ whiteSpace: 'pre-wrap', fontSize: 13 }}>
             {this.state.error.message}
             {'\n'}
