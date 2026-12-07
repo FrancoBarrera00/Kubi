@@ -58,42 +58,34 @@ const ToyVectorPortrait = memo(function ToyVectorPortrait({
       focusable="false"
     >
       {/* Accesorio trasero / superior */}
-      {headAccessory === 'twinAtomRings' && (
-        <g stroke={metalColor} strokeWidth="1.8" fill="none" opacity="0.9">
-          <ellipse cx="32" cy="24" rx="22" ry="7" transform="rotate(-22 32 24)" />
-          <ellipse cx="32" cy="24" rx="22" ry="7" transform="rotate(22 32 24)" />
-        </g>
-      )}
-      {headAccessory === 'compassAntenna' && (
+      {headAccessory === 'retroAntenna' && (
         <g>
           <line
             x1="32"
-            y1="7"
+            y1="8"
             x2="32"
             y2="16"
             stroke={metalColor}
             strokeWidth="2.4"
             strokeLinecap="round"
           />
-          <polygon points="32,4 35.5,9 32,12 28.5,9" fill={emissiveColor} />
+          <circle cx="32" cy="6.5" r="3.2" fill={emissiveColor} />
         </g>
       )}
-      {headAccessory === 'chestCoreHalo' && (
-        <ellipse
-          cx="32"
-          cy="11"
-          rx="11"
-          ry="2.8"
-          fill="none"
-          stroke={emissiveColor}
-          strokeWidth="2.2"
-        />
+      {headAccessory === 'leafSprout' && (
+        <g>
+          <path d="M32 16 Q32.5 11 32 7.5" stroke="#10B981" strokeWidth="2.2" fill="none" strokeLinecap="round" />
+          <ellipse cx="27.2" cy="8.5" rx="4.5" ry="2.2" transform="rotate(-24 27.2 8.5)" fill="#34D399" />
+          <ellipse cx="36.8" cy="8.5" rx="4.5" ry="2.2" transform="rotate(24 36.8 8.5)" fill="#34D399" />
+        </g>
       )}
-      {headAccessory === 'articulatedTab' && (
-        <rect x="34" y="10" width="13" height="7" rx="2.5" fill={metalColor} />
+      {headAccessory === 'miniCrown' && (
+        <g transform="translate(4 0) rotate(12 32 13)">
+          <polygon points="24,16 25.5,9 29,12.5 32,7.5 35,12.5 38.5,9 40,16" fill="#F5B82E" />
+        </g>
       )}
 
-      {/* Silueta principal del cuerpo (10 formas esculpidas) */}
+      {/* Silueta principal del cuerpo (7 formas coherentes Kubo) */}
       {bodyType === 'owlCapsule' && (
         <g>
           <path d="M18 19 C17 12 22 11 25 17 Z" fill={primaryColor} />
@@ -108,76 +100,11 @@ const ToyVectorPortrait = memo(function ToyVectorPortrait({
           <rect x="20" y="40" width="24" height="9" rx="4.5" fill={recipe.softAccentColor} opacity="0.9" />
         </g>
       )}
-      {bodyType === 'androidChubby' && (
-        <g>
-          <rect x="11.5" y="25" width="3" height="8" rx="1.5" fill={secondaryColor} />
-          <rect x="49.5" y="25" width="3" height="8" rx="1.5" fill={secondaryColor} />
-          <rect x="15" y="14" width="34" height="23" rx="11.5" fill={primaryColor} />
-          <rect x="23" y="36.5" width="18" height="2.6" rx="1.3" fill={secondaryColor} />
-          <path d="M18 39 Q32 38 46 39 L43 52 Q32 55 21 52 Z" fill={primaryColor} />
-        </g>
-      )}
-      {bodyType === 'flameDrop' && (
-        <g>
-          <path
-            d="M35 10 C42 18 49 28 49 38 C49 48 41.5 54 32 54 C22.5 54 15 48 15 38 C15 26 26 16 35 10 Z"
-            fill={primaryColor}
-          />
-          <ellipse cx="32" cy="44" rx="11.5" ry="6.8" fill={recipe.softAccentColor} opacity="0.88" />
-        </g>
-      )}
-      {bodyType === 'hoodedSphere' && (
-        <g>
-          <path
-            d="M32 13 C44 13 51.5 22 51.5 34 C51.5 46 44 53 32 53 C20 53 12.5 46 12.5 34 C12.5 22 20 13 32 13 Z"
-            fill={primaryColor}
-          />
-          <ellipse
-            cx="32"
-            cy="32.5"
-            rx="14"
-            ry="11"
-            fill={secondaryColor}
-            stroke={primaryColor}
-            strokeWidth="2.4"
-          />
-          <line x1="27" y1="45" x2="26.5" y2="50" stroke={recipe.softAccentColor} strokeWidth="2" strokeLinecap="round" />
-          <line x1="37" y1="45" x2="37.5" y2="50" stroke={recipe.softAccentColor} strokeWidth="2" strokeLinecap="round" />
-        </g>
-      )}
       {bodyType === 'bentoFolder' && (
         <g>
           <rect x="12" y="23" width="40" height="28" rx="9" fill={primaryColor} />
           <rect x="11.5" y="15.5" width="41" height="10" rx="5" fill={recipe.softAccentColor} />
           <rect x="11.5" y="42.5" width="41" height="3.2" rx="1.5" fill={secondaryColor} />
-        </g>
-      )}
-      {bodyType === 'softCloud' && (
-        <g>
-          <circle cx="28.5" cy="24" r="11.5" fill={primaryColor} />
-          <circle cx="41" cy="28" r="9.5" fill={primaryColor} />
-          <circle cx="19.5" cy="31" r="8" fill={primaryColor} />
-          <rect x="10.5" y="28" width="43" height="21" rx="10.5" fill={primaryColor} />
-        </g>
-      )}
-      {bodyType === 'cuteGhost' && (
-        <g>
-          <path
-            d="M16 33 C16 20 22.5 14 32 14 C41.5 14 48 20 48 33 L49.5 50 Q45 54 40.5 50 Q36.2 54 32 50 Q27.8 54 23.5 50 Q19 54 14.5 50 Z"
-            fill={primaryColor}
-          />
-        </g>
-      )}
-      {bodyType === 'roundedDiamond' && (
-        <g>
-          <polygon
-            points="25,13 39,13 50,26 50,39 37,53 27,53 14,39 14,26"
-            strokeLinejoin="round"
-            stroke={primaryColor}
-            strokeWidth="3"
-            fill={primaryColor}
-          />
-          <polygon points="26,15 38,15 46,26 18,26" fill={recipe.softAccentColor} opacity="0.32" />
         </g>
       )}
       {bodyType === 'retroRobot' && (
@@ -187,20 +114,49 @@ const ToyVectorPortrait = memo(function ToyVectorPortrait({
           <rect x="21" y="46" width="22" height="6.5" rx="3" fill={secondaryColor} />
         </g>
       )}
-
-      {/* Auriculares o Visera frontal */}
-      {headAccessory === 'studioHeadphones' && (
+      {bodyType === 'miniCrt' && (
         <g>
-          <path d="M13 33 A19 19 0 0 1 51 33" fill="none" stroke={metalColor} strokeWidth="3.2" />
-          <rect x="9.5" y="27" width="6" height="12" rx="3" fill={emissiveColor} />
-          <rect x="48.5" y="27" width="6" height="12" rx="3" fill={emissiveColor} />
+          <rect x="13" y="15" width="38" height="29" rx="9" fill={primaryColor} />
+          <rect x="17" y="19" width="30" height="20" rx="6" fill={recipe.softAccentColor} opacity="0.4" />
+          <rect x="17" y="43.5" width="30" height="8" rx="4" fill={secondaryColor} />
         </g>
       )}
-      {headAccessory === 'techVisorBadge' && (
-        <path d="M16 21 Q32 15 48 21 L46 24 Q32 19 18 24 Z" fill={metalColor} />
+      {bodyType === 'kuboAstro' && (
+        <g>
+          <rect x="16" y="13" width="32" height="41" rx="16" fill={primaryColor} />
+          <rect x="16" y="36" width="32" height="3" rx="1.5" fill={secondaryColor} />
+        </g>
+      )}
+      {bodyType === 'kuboBoom' && (
+        <g>
+          <rect x="16" y="13" width="32" height="40" rx="9" fill={primaryColor} />
+          <rect x="20" y="39" width="24" height="10" rx="4" fill={recipe.softAccentColor} opacity="0.9" />
+        </g>
       )}
 
-      {/* Rostro y Expresión (9 estilos) */}
+      {/* Accesorios frontales / laterales */}
+      {headAccessory === 'chunkyHeadphones' && (
+        <g>
+          <path d="M13 33 A19 19 0 0 1 51 33" fill="none" stroke={secondaryColor} strokeWidth="4" />
+          <rect x="8.5" y="26" width="7" height="14" rx="3.5" fill={emissiveColor} />
+          <rect x="48.5" y="26" width="7" height="14" rx="3.5" fill={emissiveColor} />
+        </g>
+      )}
+      {headAccessory === 'streetCap' && (
+        <g>
+          <path d="M18 19 C19 11 45 11 46 19 Z" fill={secondaryColor} />
+          <path d="M17 19 Q32 15.5 49 20 L47 22.5 Q32 18.5 19 22 Z" fill={secondaryColor} />
+        </g>
+      )}
+      {headAccessory === 'beanieHat' && (
+        <g>
+          <circle cx="32" cy="9" r="3" fill={recipe.softAccentColor} />
+          <path d="M18 19 C19 10 45 10 46 19 Z" fill={secondaryColor} />
+          <rect x="17" y="16.5" width="30" height="4.5" rx="2.2" fill={recipe.softAccentColor} />
+        </g>
+      )}
+
+      {/* Rostro y Expresión (8 estilos) */}
       {faceStyle === 'ledVisor' && (
         <g>
           <rect
@@ -215,35 +171,6 @@ const ToyVectorPortrait = memo(function ToyVectorPortrait({
           />
           <rect x="23" y="28.5" width="4.2" height="6" rx="2.1" fill={emissiveColor} />
           <rect x="36.8" y="28.5" width="4.2" height="6" rx="2.1" fill={emissiveColor} />
-        </g>
-      )}
-      {faceStyle === 'architectSpecs' && (
-        <g>
-          <circle cx="25" cy="31" r="2.8" fill="#0B0F19" />
-          <circle cx="39" cy="31" r="2.8" fill="#0B0F19" />
-          <circle cx="25.8" cy="30" r="1" fill="#FFFFFF" />
-          <circle cx="39.8" cy="30" r="1" fill="#FFFFFF" />
-          <rect
-            x="19"
-            y="26.5"
-            width="12"
-            height="9"
-            rx="2.2"
-            fill="none"
-            stroke={metalColor}
-            strokeWidth="2"
-          />
-          <rect
-            x="33"
-            y="26.5"
-            width="12"
-            height="9"
-            rx="2.2"
-            fill="none"
-            stroke={metalColor}
-            strokeWidth="2"
-          />
-          <line x1="31" y1="30.5" x2="33" y2="30.5" stroke={metalColor} strokeWidth="2" />
         </g>
       )}
       {faceStyle === 'owlAnalytical' && (

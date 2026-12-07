@@ -2,12 +2,15 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { SILHOUETTE_ANCHORS, type SilhouetteAnchors, type ToyArmStyle } from './botAnchors';
 import type { BotMaterialPalette } from './botMaterials';
-import { createEmissiveCoreMaterial, createVinylMaterial } from './botMaterials';
+import {
+  createEmissiveCoreMaterial,
+  createSatinMetalMaterial,
+  createVinylMaterial,
+} from './botMaterials';
 import type {
   BotToyRecipe,
   ToyBodyType,
   ToyFaceStyle,
-  ToyFloatingProp,
   ToyHeadAccessory,
 } from './botRecipes';
 
@@ -16,7 +19,6 @@ export interface BuiltBodyParts {
   anchors: SilhouetteAnchors;
   leftArmPivot: THREE.Group | null;
   rightArmPivot: THREE.Group | null;
-  ghostSkirtMesh: THREE.Mesh | null;
 }
 
 export interface BuiltFaceParts {
@@ -33,19 +35,7 @@ export interface BuiltFaceParts {
 
 export interface BuiltAccessoryParts {
   group: THREE.Group;
-  orbitRingA: THREE.Object3D | null;
-  orbitRingB: THREE.Object3D | null;
-  hingedLid: THREE.Object3D | null;
-  floatingHalo: THREE.Object3D | null;
-}
-
-export interface BuiltPropParts {
-  orbitPivot: THREE.Group;
-  propRoot: THREE.Group;
-  chartBars: THREE.Mesh[];
-  spinningCoin: THREE.Object3D | null;
-  trailParticles: THREE.Mesh[];
-  sortedCubes: THREE.Mesh[];
+  swayTarget: THREE.Object3D | null;
 }
 
 export interface BuiltContactShadowParts {
@@ -101,31 +91,9 @@ function createRoundedRectShape(w: number, h: number, r: number): THREE.Shape {
   return shape;
 }
 
-function createFourPointStarGeo(outer = 0.17, inner = 0.058, depth = 0.044): THREE.ExtrudeGeometry {
-  const star = new THREE.Shape();
-  for (let i = 0; i < 8; i += 1) {
-    const rad = i % 2 === 0 ? outer : inner;
-    const angle = (i * Math.PI) / 4;
-    const x = Math.cos(angle) * rad;
-    const y = Math.sin(angle) * rad;
-    if (i === 0) star.moveTo(x, y);
-    else star.lineTo(x, y);
-  }
-  star.closePath();
-  const geo = new THREE.ExtrudeGeometry(star, {
-    depth,
-    bevelEnabled: true,
-    bevelSize: 0.016,
-    bevelThickness: 0.016,
-    bevelSegments: 4,
-  });
-  geo.center();
-  return geo;
-}
-
 /**
- * Wraps facial elements smoothly around curved silhouettes (owlCapsule, androidChubby, flameDrop,
- * cuteGhost, hoodedSphere) while keeping them crisp and planar on flat-faceted silhouettes.
+ * Wraps facial elements smoothly around curved silhouettes (owlCapsule, kuboAstro)
+ * while keeping them crisp and planar on flat-faceted silhouettes.
  */
 function placeOnCurvedSurface(
   obj: THREE.Object3D,
@@ -134,6 +102,10 @@ function placeOnCurvedSurface(
   zOffset: number,
   surfaceRadiusX: number
 ): void {
+  if (surfaceRadiusX >= 1.95) {
+    obj.position.set(x, y, zOffset);
+    return;
+  }
   const safeR = Math.max(0.54, surfaceRadiusX);
   const dropZ = -(x * x) / (2 * safeR);
   const yaw = Math.asin(THREE.MathUtils.clamp(x / safeR, -0.62, 0.62)) * 0.72;
@@ -144,9 +116,13 @@ function placeOnCurvedSurface(
 /**
  * Deforms a centered mesh along Z so flat extrusions (like ledVisor or front patches) hug curved bodies.
  */
-function bendGeometryAlongX(geo: THREE.BufferGeometry, surfaceRadiusX: number, strength = 1.0): void {
+function bendGeometryAlongX(
+  geo: THREE.BufferGeometry,
+  surfaceRadiusX: number,
+  strength = 1.0
+): void {
   const safeR = Math.max(0.55, surfaceRadiusX);
-  if (safeR > 1.8) return;
+  if (safeR > 1.9) return;
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i += 1) {
     const vx = pos.getX(i);
@@ -185,7 +161,6 @@ function buildSilhouetteArms(
       tipMesh.position.set(side * 0.032, -0.24 * scale, -0.01);
       pivot.add(wingMesh, tipMesh);
     } else if (style === 'tuckedNub') {
-      // Adorable mini-paw/flipper hugging the contour of softCloud, cuteGhost, flameDrop, roundedDiamond
       const nubGeo = new THREE.CapsuleGeometry(0.072 * scale, 0.085 * scale, 10, 16);
       nubGeo.scale(0.88, 1.0, 0.96);
       nubGeo.translate(side * 0.032, -0.055 * scale, 0.01);
@@ -219,152 +194,15 @@ function buildSilhouetteArms(
   };
 }
 
-/**
- * Procedural single-piece wavy-skirt ghost geometry (smooth dome + 5 sinusoidal drapery waves
- * + closed inner hem so 360° bottom views are 100% clean).
- */
-function createSculptedGhostGeometry(): THREE.BufferGeometry {
-  const radialSegs = 52;
-  const heightSegs = 30;
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-
-  for (let iy = 0; iy <= heightSegs; iy += 1) {
-    const v = iy / heightSegs; // 0 = top crown, 1 = inner closed hem
-    for (let ix = 0; ix <= radialSegs; ix += 1) {
-      const u = ix / radialSegs;
-      const theta = u * Math.PI * 2;
-
-      const wave =
-        Math.sin(theta * 5 + 0.35) * 0.72 + Math.cos(theta * 3 - 0.4) * 0.28;
-
-      let r = 0;
-      let y = 0;
-
-      if (v <= 0.38) {
-        // Hemispherical smooth head dome (y: 0.68 down to 0.14)
-        const phi = (v / 0.38) * (Math.PI * 0.5);
-        r = Math.sin(phi) * 0.545;
-        y = 0.14 + Math.cos(phi) * 0.54;
-      } else if (v <= 0.88) {
-        // Flared wavy sheet skirt (y: 0.14 down to ~ -0.56)
-        const s = (v - 0.38) / 0.5;
-        const flare = s * s * 0.095;
-        const foldR = Math.pow(s, 1.55) * wave * 0.036;
-        const foldY = Math.pow(s, 1.85) * wave * 0.058;
-        r = 0.545 + flare + foldR;
-        y = 0.14 - s * 0.69 + foldY;
-      } else {
-        // Rolled hem curling cleanly inward to close the underside smoothly
-        const h = (v - 0.88) / 0.12;
-        const edgeR = 0.64 + wave * 0.036;
-        const edgeY = -0.55 + wave * 0.058;
-        r = edgeR * Math.cos(h * Math.PI * 0.5);
-        y = edgeY + Math.sin(h * Math.PI * 0.5) * 0.08 * (1 - h * 0.3);
-      }
-
-      const x = Math.cos(theta) * r;
-      const z = Math.sin(theta) * r * 0.92;
-      positions.push(x, y, z);
-      uvs.push(u, 1 - v);
-    }
-  }
-
-  const stride = radialSegs + 1;
-  for (let iy = 0; iy < heightSegs; iy += 1) {
-    for (let ix = 0; ix < radialSegs; ix += 1) {
-      const a = iy * stride + ix;
-      const b = (iy + 1) * stride + ix;
-      const c = (iy + 1) * stride + (ix + 1);
-      const d = iy * stride + (ix + 1);
-      indices.push(a, d, b);
-      indices.push(b, d, c);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * Procedural beveled crystal gem geometry: 8 crisp octagonal facets (with a wide flat front facet
- * facing +Z for the face) separated by smooth tactile Designer Toy bevels that catch studio highlights.
- */
-function createBeveledGemGeometry(): THREE.BufferGeometry {
-  const sides = 8;
-  const bevelAngle = 0.062; // Narrow smooth chamfer at each vertical ridge
-
-  // Vertical profile rings: [y, rx, rz] with paired bevel transitions
-  const profile: Array<[number, number, number]> = [
-    [0.69, 0.001, 0.001],
-    [0.68, 0.19, 0.16],
-    [0.645, 0.235, 0.198],
-    [0.305, 0.595, 0.495],
-    [0.255, 0.625, 0.52],
-    [-0.145, 0.625, 0.52],
-    [-0.195, 0.595, 0.495],
-    [-0.62, 0.18, 0.15],
-    [-0.665, 0.08, 0.07],
-    [-0.675, 0.001, 0.001],
-  ];
-
-  // 16 angular samples around circumference (paired around each of the 8 octagon corners)
-  const angles: number[] = [];
-  for (let k = 0; k < sides; k += 1) {
-    // Corner k at (k + 0.5) * PI/4 so flat facet 0 is centered at angle = PI/2 (+Z)
-    const corner = (k + 0.5) * (Math.PI / 4);
-    angles.push(corner - bevelAngle, corner + bevelAngle);
-  }
-  angles.push(angles[0] + Math.PI * 2);
-
-  const ringCols = angles.length;
-  const positions: number[] = [];
-  const indices: number[] = [];
-
-  for (let rIdx = 0; rIdx < profile.length; rIdx += 1) {
-    const [y, rx, rz] = profile[rIdx];
-    for (let aIdx = 0; aIdx < ringCols; aIdx += 1) {
-      const ang = angles[aIdx];
-      // sin(PI/2) = +1 -> +Z front facet!
-      const x = Math.cos(ang) * rx;
-      const z = Math.sin(ang) * rz;
-      positions.push(x, y, z);
-    }
-  }
-
-  for (let rIdx = 0; rIdx < profile.length - 1; rIdx += 1) {
-    for (let aIdx = 0; aIdx < ringCols - 1; aIdx += 1) {
-      const a = rIdx * ringCols + aIdx;
-      const b = (rIdx + 1) * ringCols + aIdx;
-      const c = (rIdx + 1) * ringCols + (aIdx + 1);
-      const d = rIdx * ringCols + (aIdx + 1);
-      indices.push(a, d, b);
-      indices.push(b, d, c);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
 // ============================================================================
-// 1. CUERPOS ESCULPIDOS (10 SILUETAS DESIGNER TOY + BRAZOS ANATÓMICOS)
+// 1. CUERPOS ESCULPIDOS — FAMILIA COHERENTE DE 7 SILUETAS KUBO / DESIGNER BOT
 // ============================================================================
 export function buildToyBody(
   bodyType: ToyBodyType,
   palette: BotMaterialPalette
 ): BuiltBodyParts {
   const group = new THREE.Group();
-  const anchors = SILHOUETTE_ANCHORS[bodyType] ?? SILHOUETTE_ANCHORS.bentoFolder;
-  let ghostSkirtMesh: THREE.Mesh | null = null;
+  const anchors = SILHOUETTE_ANCHORS[bodyType] ?? SILHOUETTE_ANCHORS.organicCube;
 
   switch (bodyType) {
     case 'organicCube': {
@@ -398,316 +236,8 @@ export function buildToyBody(
       break;
     }
 
-    case 'owlCapsule': {
-      // 2. Búho-Cápsula: cápsula continua sin corte horizontal duro + pecho ovalado suave + orejitas fundidas
-      const pts: THREE.Vector2[] = [];
-      const segs = 36;
-      for (let i = 0; i <= segs; i += 1) {
-        const t = i / segs;
-        const u = 2 * t - 1;
-        const y = 0.015 + u * 0.635;
-        const baseCircle = Math.sqrt(Math.max(0, 1 - u * u));
-        const r = 0.585 * baseCircle * (1 - 0.075 * u);
-        pts.push(new THREE.Vector2(Math.max(0.0005, r), y));
-      }
-      const bodyGeo = new THREE.LatheGeometry(pts, 40);
-      const bodyMesh = new THREE.Mesh(bodyGeo, palette.primaryVinyl);
-      bodyMesh.scale.set(1.0, 1.0, 0.89);
-      group.add(bodyMesh);
-
-      // Pecho/panza ovalado integrado en relieve sutil (tono más claro/cálido)
-      const chestGeo = new THREE.SphereGeometry(0.41, 28, 22);
-      chestGeo.scale(0.92, 0.88, 0.35);
-      const chestMesh = new THREE.Mesh(chestGeo, palette.softAccentVinyl);
-      chestMesh.position.set(0, -0.2, 0.39);
-      group.add(chestMesh);
-
-      // Orejitas / mechones redondeados fundidos con la curva superior de la cabeza
-      const earPts: THREE.Vector2[] = [];
-      for (let i = 0; i <= 14; i += 1) {
-        const t = i / 14;
-        const y = t * 0.28;
-        const r = 0.145 * Math.pow(Math.cos(t * Math.PI * 0.5), 0.78);
-        earPts.push(new THREE.Vector2(Math.max(0.001, r), y));
-      }
-      const earGeo = new THREE.LatheGeometry(earPts, 24);
-      earGeo.scale(1.0, 1.0, 0.76);
-
-      const innerEarGeo = new THREE.SphereGeometry(0.075, 14, 12);
-      innerEarGeo.scale(0.75, 1.25, 0.32);
-
-      for (const side of [-1, 1] as const) {
-        const earGroup = new THREE.Group();
-        earGroup.position.set(side * 0.34, 0.52, 0.02);
-        earGroup.rotation.set(0.05, 0, side * -0.38);
-        const earMesh = new THREE.Mesh(earGeo, palette.primaryVinyl);
-        const innerPatch = new THREE.Mesh(innerEarGeo, palette.softAccentVinyl);
-        innerPatch.position.set(0, 0.1, 0.068);
-        earGroup.add(earMesh, innerPatch);
-        group.add(earGroup);
-      }
-
-      // Patitas diminutas redondeadas asomando suavemente en la base
-      const footGeo = new THREE.SphereGeometry(0.078, 14, 12);
-      footGeo.scale(1.15, 0.62, 1.3);
-      const footL = new THREE.Mesh(footGeo, palette.softAccentVinyl);
-      footL.position.set(-0.19, -0.585, 0.16);
-      const footR = new THREE.Mesh(footGeo, palette.softAccentVinyl);
-      footR.position.set(0.19, -0.585, 0.16);
-      group.add(footL, footR);
-      break;
-    }
-
-    case 'androidChubby': {
-      // 3. Androide Porcelana (estilo EVE / Astro Bot): cabeza abovedada + cuello biselado + torso ergonómico
-      const headPts: THREE.Vector2[] = [];
-      for (let i = 0; i <= 28; i += 1) {
-        const t = i / 28;
-        const u = 2 * t - 1;
-        const y = 0.365 + u * 0.355;
-        const r = 0.55 * Math.sqrt(Math.max(0, 1 - u * u)) * (1 - 0.055 * u);
-        headPts.push(new THREE.Vector2(Math.max(0.0005, r), y));
-      }
-      const headGeo = new THREE.LatheGeometry(headPts, 38);
-      const headMesh = new THREE.Mesh(headGeo, palette.primaryVinyl);
-      headMesh.scale.set(1.0, 1.0, 0.9);
-      group.add(headMesh);
-
-      // Cuello / bisel cóncavo sutil separando cabeza y torso
-      const neckCollar = new THREE.Mesh(
-        new THREE.TorusGeometry(0.32, 0.036, 14, 36),
-        palette.secondaryVinyl
-      );
-      neckCollar.rotation.x = Math.PI / 2;
-      neckCollar.scale.set(1.0, 0.9, 1.0);
-      neckCollar.position.set(0, 0.01, 0);
-      group.add(neckCollar);
-
-      // Torso cápsula estilizado hacia la base
-      const torsoPts: THREE.Vector2[] = [];
-      for (let i = 0; i <= 28; i += 1) {
-        const t = i / 28;
-        const u = 2 * t - 1;
-        const y = -0.31 + u * 0.31;
-        const r = 0.48 * Math.sqrt(Math.max(0, 1 - u * u)) * (1 + 0.13 * u);
-        torsoPts.push(new THREE.Vector2(Math.max(0.0005, r), y));
-      }
-      const torsoGeo = new THREE.LatheGeometry(torsoPts, 36);
-      const torsoMesh = new THREE.Mesh(torsoGeo, palette.primaryVinyl);
-      torsoMesh.scale.set(1.0, 1.0, 0.9);
-      group.add(torsoMesh);
-
-      // Detalle frontal ergonómico de porcelana en el torso
-      const chestPlateGeo = new THREE.SphereGeometry(0.31, 22, 18);
-      chestPlateGeo.scale(0.95, 0.78, 0.25);
-      const chestPlate = new THREE.Mesh(chestPlateGeo, palette.softAccentVinyl);
-      chestPlate.position.set(0, -0.24, 0.365);
-      group.add(chestPlate);
-
-      // Nodos auriculares al ras en las sienes (integrados, no flotando lejos)
-      const templeCapGeo = new THREE.CylinderGeometry(0.11, 0.12, 0.038, 22);
-      templeCapGeo.rotateZ(Math.PI / 2);
-      const templeDotGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.044, 18);
-      templeDotGeo.rotateZ(Math.PI / 2);
-      for (const side of [-1, 1] as const) {
-        const cap = new THREE.Mesh(templeCapGeo, palette.secondaryVinyl);
-        cap.position.set(side * 0.535, 0.3, 0);
-        const dot = new THREE.Mesh(templeDotGeo, palette.emissiveCore);
-        dot.position.set(side * 0.54, 0.3, 0);
-        group.add(cap, dot);
-      }
-      break;
-    }
-
-    case 'flameDrop': {
-      // 4. Gota Creativa: lágrima/flama continua de una sola pieza con LatheGeometry + curva orgánica suave
-      const pts: THREE.Vector2[] = [];
-      const segs = 42;
-      for (let i = 0; i <= segs; i += 1) {
-        const t = i / segs;
-        const y = -0.64 + t * 1.46;
-        let r: number;
-        if (t <= 0.3) {
-          const theta = (t / 0.3) * (Math.PI * 0.5);
-          r = Math.sin(theta) * 0.615;
-        } else {
-          const s = (t - 0.3) / 0.7;
-          r = 0.615 * Math.pow(Math.cos(s * Math.PI * 0.5), 1.35);
-        }
-        pts.push(new THREE.Vector2(Math.max(0.001, r), y));
-      }
-      const dropGeo = new THREE.LatheGeometry(pts, 44);
-      const pos = dropGeo.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < pos.count; i += 1) {
-        const vx = pos.getX(i);
-        const vy = pos.getY(i);
-        const vz = pos.getZ(i);
-        const t = THREE.MathUtils.clamp((vy + 0.64) / 1.46, 0, 1);
-        const bend = t > 0.28 ? Math.pow((t - 0.28) / 0.72, 1.85) * 0.135 : 0;
-        pos.setXYZ(i, vx + bend, vy, vz * 0.9);
-      }
-      dropGeo.computeVertexNormals();
-      group.add(new THREE.Mesh(dropGeo, palette.primaryVinyl));
-
-      // Pancita cálida integrada en la base frontal
-      const bellyGeo = new THREE.SphereGeometry(0.42, 26, 20);
-      bellyGeo.scale(0.95, 0.72, 0.4);
-      const belly = new THREE.Mesh(bellyGeo, palette.softAccentVinyl);
-      belly.position.set(0, -0.31, 0.395);
-      group.add(belly);
-      break;
-    }
-
-    case 'hoodedSphere': {
-      // 5. Esfera Encapuchada: capucha envolvente real con cavidad frontal, reborde mullido y cordoncitos
-      const hoodGeo = new THREE.SphereGeometry(0.64, 40, 34);
-      const pos = hoodGeo.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < pos.count; i += 1) {
-        let vx = pos.getX(i);
-        let vy = pos.getY(i);
-        let vz = pos.getZ(i);
-
-        // Leve pico acogedor en la coronilla superior de la capucha
-        if (vy > 0.32) {
-          const crownT = (vy - 0.32) / 0.32;
-          vy += crownT * crownT * 0.045;
-          vz -= crownT * 0.02;
-        }
-        // Base inferior redondeada y estable (sin anillo plano)
-        if (vy < -0.35) {
-          const baseT = (-0.35 - vy) / 0.29;
-          vy += baseT * baseT * 0.045;
-          vx *= 1 + baseT * 0.04;
-        }
-        // Cavidad frontal cóncava donde se asienta el rostro interior en sombra
-        if (vz > 0.18) {
-          const winDist = Math.hypot(vx / 0.45, (vy - 0.07) / 0.36);
-          if (winDist < 1.08) {
-            const indent = Math.cos(Math.min(1, winDist / 1.08) * Math.PI * 0.5);
-            vz -= indent * 0.28;
-          }
-        }
-        pos.setXYZ(i, vx, vy, vz * 0.95);
-      }
-      hoodGeo.computeVertexNormals();
-      group.add(new THREE.Mesh(hoodGeo, palette.primaryVinyl));
-
-      // Rostro interior suavemente hundido bajo la sombra de la capucha
-      const innerFaceGeo = new THREE.SphereGeometry(0.47, 30, 24);
-      innerFaceGeo.scale(1.02, 0.88, 0.62);
-      const innerFace = new THREE.Mesh(innerFaceGeo, palette.secondaryVinyl);
-      innerFace.position.set(0, 0.07, 0.182);
-      group.add(innerFace);
-
-      // Reborde/costura mullida envolvente alrededor de la abertura de la capucha
-      const rimPoints: THREE.Vector3[] = [];
-      const rimSamples = 36;
-      for (let i = 0; i < rimSamples; i += 1) {
-        const a = (i / rimSamples) * Math.PI * 2;
-        const rx = Math.cos(a) * 0.455;
-        const ry = 0.07 + Math.sin(a) * 0.355;
-        const rz = 0.49 - (rx * rx) * 0.38 + (Math.sin(a) > 0 ? 0.03 : -0.01);
-        rimPoints.push(new THREE.Vector3(rx, ry, rz));
-      }
-      const rimCurve = new THREE.CatmullRomCurve3(rimPoints, true);
-      const rimGeo = new THREE.TubeGeometry(rimCurve, 56, 0.046, 14, true);
-      group.add(new THREE.Mesh(rimGeo, palette.primaryVinyl));
-
-      // Dos pequeños cordones de capucha con puntera metálica bajo el mentón
-      const cordGeo = new THREE.CapsuleGeometry(0.022, 0.11, 8, 12);
-      const agletGeo = new THREE.CylinderGeometry(0.024, 0.021, 0.042, 12);
-      for (const side of [-1, 1] as const) {
-        const cordGroup = new THREE.Group();
-        cordGroup.position.set(side * 0.155, -0.34, 0.515);
-        cordGroup.rotation.set(-0.22, 0, side * 0.08);
-        const cord = new THREE.Mesh(cordGeo, palette.softAccentVinyl);
-        const aglet = new THREE.Mesh(agletGeo, palette.satinMetal);
-        aglet.position.y = -0.075;
-        cordGroup.add(cord, aglet);
-        group.add(cordGroup);
-      }
-      break;
-    }
-
-    case 'softCloud': {
-      // 7. Nube Suave: base horizontal plana-curva + domos cúmulo superiores asimétricos bien fundidos
-      const cushionGeo = new RoundedBoxGeometry(1.3, 0.54, 0.9, 10, 0.26);
-      const cPos = cushionGeo.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < cPos.count; i += 1) {
-        const vx = cPos.getX(i);
-        let vy = cPos.getY(i);
-        let vz = cPos.getZ(i);
-        // Base inferior suave y estable, frente ligeramente mullido continuo
-        if (vy < -0.14) {
-          vy = -0.14 + (vy + 0.14) * 0.72;
-        }
-        const centerPuff = Math.cos(Math.min(1, Math.abs(vx) / 0.65) * Math.PI * 0.5) * 0.03;
-        vz += vz > 0 ? centerPuff : -centerPuff * 0.5;
-        cPos.setXYZ(i, vx, vy, vz);
-      }
-      cushionGeo.computeVertexNormals();
-      const baseCushion = new THREE.Mesh(cushionGeo, palette.primaryVinyl);
-      baseCushion.position.set(0, -0.17, 0);
-      group.add(baseCushion);
-
-      // Lóbulos superiores asimétricos profundamente fundidos (domo central-izq más alto + pompones laterales)
-      const cloudDomes: Array<[number, number, number, number, number, number]> = [
-        [-0.08, 0.22, -0.01, 0.41, 1.06, 0.94], // Domo principal alto
-        [0.33, 0.11, 0.0, 0.34, 1.06, 0.93],    // Domo mediano derecho
-        [-0.44, 0.02, 0.01, 0.28, 1.04, 0.92],  // Pompón lateral izquierdo
-        [0.12, 0.15, -0.03, 0.34, 1.08, 0.9],   // Puente central suave sin costuras
-      ];
-      for (const [dx, dy, dz, r, sx, sz] of cloudDomes) {
-        const domeGeo = new THREE.SphereGeometry(r, 28, 22);
-        domeGeo.scale(sx, 1.0, sz);
-        const dome = new THREE.Mesh(domeGeo, palette.primaryVinyl);
-        dome.position.set(dx, dy, dz);
-        group.add(dome);
-      }
-
-      // Sombra cálida/clara sutil en la panza inferior de la nube
-      const liningGeo = new RoundedBoxGeometry(0.98, 0.14, 0.66, 6, 0.068);
-      const lining = new THREE.Mesh(liningGeo, palette.softAccentVinyl);
-      lining.position.set(0, -0.37, 0.04);
-      group.add(lining);
-      break;
-    }
-
-    case 'cuteGhost': {
-      // 8. Fantasmita: malla continua con domo abovedado + falda con ondas reales (sin pelotitas pegadas)
-      const ghostGeo = createSculptedGhostGeometry();
-      ghostSkirtMesh = new THREE.Mesh(ghostGeo, palette.primaryVinyl);
-      group.add(ghostSkirtMesh);
-
-      // Sombra interior oscura suave bajo el faldón por si se gira desde abajo en 360°
-      const innerShadowCap = new THREE.Mesh(
-        new THREE.CircleGeometry(0.46, 28),
-        palette.secondaryVinyl
-      );
-      innerShadowCap.rotation.x = Math.PI / 2;
-      innerShadowCap.position.set(0, -0.46, 0);
-      group.add(innerShadowCap);
-      break;
-    }
-
-    case 'roundedDiamond': {
-      // 9. Diamante Redondeado: gema facetada octogonal con aristas biseladas y faceta frontal limpia
-      const gemGeo = createBeveledGemGeometry();
-      const gemMesh = new THREE.Mesh(gemGeo, palette.primaryVinyl);
-      group.add(gemMesh);
-
-      // Reflejo interno sutil en la punta inferior biselada (culet bitono)
-      const culetCapGeo = new THREE.CylinderGeometry(0.24, 0.06, 0.14, 8);
-      culetCapGeo.rotateY(Math.PI / 8);
-      const culetCap = new THREE.Mesh(culetCapGeo, palette.softAccentVinyl);
-      culetCap.scale.set(1.0, 1.0, 0.84);
-      culetCap.position.set(0, -0.59, 0);
-      group.add(culetCap);
-      break;
-    }
-
     case 'retroRobot': {
-      // 10. Robot Retro: carcasa monitor/TV vintage con marco biselado, rejillas laterales y base estable
+      // 2. Robot Retro: carcasa monitor/TV vintage con marco biselado, rejillas laterales y base estable
       const housingGeo = new RoundedBoxGeometry(1.18, 0.9, 0.86, 8, 0.17);
       const hPos = housingGeo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < hPos.count; i += 1) {
@@ -775,27 +305,23 @@ export function buildToyBody(
       break;
     }
 
-    case 'bentoFolder':
-    default: {
-      // 6. Cajita Bento: bordes muy redondeados, tapa superior biselada y banda elástica inferior limpia
+    case 'bentoFolder': {
+      // 3. Cajita Bento: bordes muy redondeados, tapa superior biselada y banda elástica inferior limpia
       const lowerBoxGeo = new RoundedBoxGeometry(1.24, 0.68, 0.86, 8, 0.19);
       const lowerBox = new THREE.Mesh(lowerBoxGeo, palette.primaryVinyl);
       lowerBox.position.set(0, -0.14, 0);
       group.add(lowerBox);
 
-      // Ranura/junta biselada interna limpia entre tapa y cuerpo
       const gasketGeo = new RoundedBoxGeometry(1.21, 0.045, 0.83, 6, 0.02);
       const gasket = new THREE.Mesh(gasketGeo, palette.secondaryVinyl);
       gasket.position.set(0, 0.2, 0);
       group.add(gasket);
 
-      // Tapa superior redondeada con borde biselado
       const upperLidGeo = new RoundedBoxGeometry(1.26, 0.29, 0.88, 8, 0.13);
       const upperLid = new THREE.Mesh(upperLidGeo, palette.softAccentVinyl);
       upperLid.position.set(0, 0.34, 0);
       group.add(upperLid);
 
-      // Banda perimetral inferior suave con broche minimalista estilo Bento
       const strapGeo = new RoundedBoxGeometry(1.265, 0.075, 0.885, 6, 0.032);
       const strap = new THREE.Mesh(strapGeo, palette.secondaryVinyl);
       strap.position.set(0, -0.33, 0);
@@ -804,6 +330,183 @@ export function buildToyBody(
       const clasp = new THREE.Mesh(claspGeo, palette.satinMetal);
       clasp.position.set(0, -0.33, 0.442);
       group.add(strap, clasp);
+      break;
+    }
+
+    case 'owlCapsule': {
+      // 4. Búho-Cápsula: cápsula continua sin corte horizontal duro + pecho ovalado suave + orejitas fundidas
+      const pts: THREE.Vector2[] = [];
+      const segs = 36;
+      for (let i = 0; i <= segs; i += 1) {
+        const t = i / segs;
+        const u = 2 * t - 1;
+        const y = 0.015 + u * 0.635;
+        const baseCircle = Math.sqrt(Math.max(0, 1 - u * u));
+        const r = 0.585 * baseCircle * (1 - 0.075 * u);
+        pts.push(new THREE.Vector2(Math.max(0.0005, r), y));
+      }
+      const bodyGeo = new THREE.LatheGeometry(pts, 40);
+      const bodyMesh = new THREE.Mesh(bodyGeo, palette.primaryVinyl);
+      bodyMesh.scale.set(1.0, 1.0, 0.89);
+      group.add(bodyMesh);
+
+      const chestGeo = new THREE.SphereGeometry(0.41, 28, 22);
+      chestGeo.scale(0.92, 0.88, 0.35);
+      const chestMesh = new THREE.Mesh(chestGeo, palette.softAccentVinyl);
+      chestMesh.position.set(0, -0.2, 0.39);
+      group.add(chestMesh);
+
+      const earPts: THREE.Vector2[] = [];
+      for (let i = 0; i <= 14; i += 1) {
+        const t = i / 14;
+        const y = t * 0.28;
+        const r = 0.145 * Math.pow(Math.cos(t * Math.PI * 0.5), 0.78);
+        earPts.push(new THREE.Vector2(Math.max(0.001, r), y));
+      }
+      const earGeo = new THREE.LatheGeometry(earPts, 24);
+      earGeo.scale(1.0, 1.0, 0.76);
+
+      const innerEarGeo = new THREE.SphereGeometry(0.075, 14, 12);
+      innerEarGeo.scale(0.75, 1.25, 0.32);
+
+      for (const side of [-1, 1] as const) {
+        const earGroup = new THREE.Group();
+        earGroup.position.set(side * 0.34, 0.52, 0.02);
+        earGroup.rotation.set(0.05, 0, side * -0.38);
+        const earMesh = new THREE.Mesh(earGeo, palette.primaryVinyl);
+        const innerPatch = new THREE.Mesh(innerEarGeo, palette.softAccentVinyl);
+        innerPatch.position.set(0, 0.1, 0.068);
+        earGroup.add(earMesh, innerPatch);
+        group.add(earGroup);
+      }
+
+      const footGeo = new THREE.SphereGeometry(0.078, 14, 12);
+      footGeo.scale(1.15, 0.62, 1.3);
+      const footL = new THREE.Mesh(footGeo, palette.softAccentVinyl);
+      footL.position.set(-0.19, -0.585, 0.16);
+      const footR = new THREE.Mesh(footGeo, palette.softAccentVinyl);
+      footR.position.set(0.19, -0.585, 0.16);
+      group.add(footL, footR);
+      break;
+    }
+
+    case 'miniCrt': {
+      // 5. Mini Monitor CRT: compu/monitor retro redondeado con marco frontal biselado suave y base integrada
+      const monitorGeo = new RoundedBoxGeometry(1.16, 0.86, 0.88, 10, 0.22);
+      const mPos = monitorGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < mPos.count; i += 1) {
+        let vx = mPos.getX(i);
+        let vy = mPos.getY(i);
+        const vz = mPos.getZ(i);
+        // Leve afinamiento trasero clásico de compu retro (Macintosh/CRT adorable)
+        if (vz < -0.05) {
+          const backT = (-0.05 - vz) / 0.39;
+          vx *= 1 - backT * 0.14;
+          vy *= 1 - backT * 0.12;
+        }
+        mPos.setXYZ(i, vx, vy, vz);
+      }
+      monitorGeo.computeVertexNormals();
+      const monitorMesh = new THREE.Mesh(monitorGeo, palette.primaryVinyl);
+      monitorMesh.position.set(0, 0.1, 0);
+      group.add(monitorMesh);
+
+      // Marco frontal biselado suave (pantalla limpia)
+      const frameGeo = new RoundedBoxGeometry(0.94, 0.62, 0.055, 6, 0.13);
+      const frameMesh = new THREE.Mesh(frameGeo, palette.softAccentVinyl);
+      frameMesh.position.set(0, 0.12, 0.422);
+      group.add(frameMesh);
+
+      // Base integrada continua con ranura de disquete + botoncito luminoso
+      const baseGeo = new RoundedBoxGeometry(0.96, 0.24, 0.72, 8, 0.1);
+      const baseMesh = new THREE.Mesh(baseGeo, palette.secondaryVinyl);
+      baseMesh.position.set(0, -0.39, 0.04);
+      group.add(baseMesh);
+
+      const floppySlot = new THREE.Mesh(
+        new RoundedBoxGeometry(0.32, 0.028, 0.03, 3, 0.012),
+        palette.satinMetal
+      );
+      floppySlot.position.set(0.18, -0.38, 0.395);
+
+      const ledDot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.026, 12, 12),
+        palette.emissiveCore
+      );
+      ledDot.position.set(-0.28, -0.38, 0.395);
+      group.add(floppySlot, ledDot);
+      break;
+    }
+
+    case 'kuboAstro': {
+      // 6. Kubo Astro: cilindro-cápsula minimalista de bordes muy redondeados estilo companion bot limpio
+      const capsuleGeo = new THREE.CapsuleGeometry(0.51, 0.34, 14, 34);
+      capsuleGeo.scale(1.0, 1.0, 0.92);
+      const bodyMesh = new THREE.Mesh(capsuleGeo, palette.primaryVinyl);
+      bodyMesh.position.set(0, -0.02, 0);
+      group.add(bodyMesh);
+
+      // Banda minimalista limpia en la cintura estilo companion bot
+      const beltRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.495, 0.026, 14, 42),
+        palette.secondaryVinyl
+      );
+      beltRing.rotation.x = Math.PI / 2;
+      beltRing.scale.set(1.0, 0.92, 1.0);
+      beltRing.position.set(0, -0.2, 0);
+      group.add(beltRing);
+
+      // Panel frontal suave inferior en tono armónico
+      const chestPadGeo = new THREE.SphereGeometry(0.3, 24, 18);
+      chestPadGeo.scale(1.0, 0.62, 0.24);
+      const chestPad = new THREE.Mesh(chestPadGeo, palette.softAccentVinyl);
+      chestPad.position.set(0, -0.36, 0.415);
+      group.add(chestPad);
+
+      // Nodos laterales discretos al ras
+      const earDotGeo = new THREE.CylinderGeometry(0.075, 0.075, 0.036, 20);
+      earDotGeo.rotateZ(Math.PI / 2);
+      for (const side of [-1, 1] as const) {
+        const earDot = new THREE.Mesh(earDotGeo, palette.satinMetal);
+        earDot.position.set(side * 0.505, 0.14, 0);
+        group.add(earDot);
+      }
+      break;
+    }
+
+    case 'kuboBoom':
+    default: {
+      // 7. Kubo Boom: bloque vertical estilizado de esquinas biseladas con detalles geométricos sutiles en costados
+      const blockGeo = new RoundedBoxGeometry(0.96, 1.24, 0.84, 8, 0.19);
+      const blockMesh = new THREE.Mesh(blockGeo, palette.primaryVinyl);
+      group.add(blockMesh);
+
+      // Panel inferior geométrico suave (efecto boombox / designer block limpio)
+      const lowerPlateGeo = new RoundedBoxGeometry(0.72, 0.34, 0.045, 6, 0.08);
+      const lowerPlate = new THREE.Mesh(lowerPlateGeo, palette.softAccentVinyl);
+      lowerPlate.position.set(0, -0.32, 0.412);
+      group.add(lowerPlate);
+
+      // Dos micro-barritas limpias en el panel inferior
+      const barGeo = new THREE.CapsuleGeometry(0.014, 0.16, 6, 10);
+      barGeo.rotateZ(Math.PI / 2);
+      for (const dy of [-0.28, -0.36]) {
+        const bar = new THREE.Mesh(barGeo, palette.secondaryVinyl);
+        bar.position.set(0, dy, 0.436);
+        group.add(bar);
+      }
+
+      // Detalles geométricos sutiles en los costados (placas biseladas + aro minimalista)
+      const sidePadGeo = new RoundedBoxGeometry(0.04, 0.44, 0.38, 5, 0.05);
+      const sideRingGeo = new THREE.TorusGeometry(0.11, 0.018, 12, 26);
+      sideRingGeo.rotateY(Math.PI / 2);
+      for (const side of [-1, 1] as const) {
+        const sidePad = new THREE.Mesh(sidePadGeo, palette.secondaryVinyl);
+        sidePad.position.set(side * 0.478, -0.02, 0);
+        const sideRing = new THREE.Mesh(sideRingGeo, palette.satinMetal);
+        sideRing.position.set(side * 0.498, 0.12, 0);
+        group.add(sidePad, sideRing);
+      }
       break;
     }
   }
@@ -819,12 +522,11 @@ export function buildToyBody(
     anchors,
     leftArmPivot,
     rightArmPivot,
-    ghostSkirtMesh,
   };
 }
 
 // ============================================================================
-// 2. CARAS Y EXPRESIONES CON APOYO MILIMÉTRICO SOBRE LA CURVATURA FRONTAL
+// 2. CARAS Y EXPRESIONES (8 ESTILOS — VISOR LED CALIBRADO SIN HUNDIRSE)
 // ============================================================================
 export function buildToyFace(
   faceStyle: ToyFaceStyle,
@@ -850,83 +552,15 @@ export function buildToyFace(
   let scannerReticle: THREE.Object3D | null = null;
 
   switch (faceStyle) {
-    case 'architectSpecs': {
-      // Anteojos Arquitecto: ojos brillantes + anteojos rectangulares titanio que abrazan la curvatura
-      const eyeGeo = new THREE.SphereGeometry(0.086, 20, 16);
-      eyeGeo.scale(0.95, 1.12, 0.48);
-
-      const leftEye = new THREE.Mesh(eyeGeo, palette.eyeDark);
-      placeOnCurvedSurface(leftEye, -0.205, 0, 0.015, surfaceRadiusX);
-      const rightEye = new THREE.Mesh(eyeGeo, palette.eyeDark);
-      placeOnCurvedSurface(rightEye, 0.205, 0, 0.015, surfaceRadiusX);
-
-      const glintGeo = new THREE.SphereGeometry(0.026, 10, 10);
-      for (const eye of [leftEye, rightEye]) {
-        const glint = new THREE.Mesh(glintGeo, palette.eyeHighlight);
-        glint.position.set(0.026, 0.034, 0.042);
-        eye.add(glint);
-      }
-
-      const lidGeo = new THREE.CapsuleGeometry(0.02, 0.125, 6, 12);
-      lidGeo.rotateZ(Math.PI / 2);
-      const lidL = new THREE.Mesh(lidGeo, palette.secondaryVinyl);
-      placeOnCurvedSurface(lidL, -0.205, 0.105, 0.026, surfaceRadiusX);
-      const lidR = new THREE.Mesh(lidGeo, palette.secondaryVinyl);
-      placeOnCurvedSurface(lidR, 0.205, 0.105, 0.026, surfaceRadiusX);
-      leftBrow = lidL;
-      rightBrow = lidR;
-
-      pupilsGroup.add(leftEye, rightEye);
-      group.add(lidL, lidR);
-      blinkTargets.push(leftEye, rightEye);
-
-      const specsGroup = new THREE.Group();
-      const buildRectFrame = (xOffset: number) => {
-        const frame = new THREE.Group();
-        const w = 0.3;
-        const h = 0.215;
-        const t = 0.022;
-
-        const topBar = new THREE.Mesh(new THREE.BoxGeometry(w, t, t), palette.satinMetal);
-        topBar.position.y = h / 2;
-        const botBar = new THREE.Mesh(new THREE.BoxGeometry(w, t * 0.85, t), palette.satinMetal);
-        botBar.position.y = -h / 2;
-        const lBar = new THREE.Mesh(new THREE.BoxGeometry(t, h, t), palette.satinMetal);
-        lBar.position.x = -w / 2;
-        const rBar = new THREE.Mesh(new THREE.BoxGeometry(t, h, t), palette.satinMetal);
-        rBar.position.x = w / 2;
-
-        const lens = new THREE.Mesh(
-          new THREE.PlaneGeometry(w - 0.02, h - 0.02),
-          palette.frostedGlass
-        );
-        lens.position.z = 0.003;
-
-        frame.add(topBar, botBar, lBar, rBar, lens);
-        placeOnCurvedSurface(frame, xOffset, 0, 0.056, surfaceRadiusX);
-        return frame;
-      };
-
-      const bridge = new THREE.Mesh(
-        new THREE.BoxGeometry(0.11, 0.022, 0.024),
-        palette.satinMetal
-      );
-      bridge.position.set(0, 0.03, 0.058);
-
-      specsGroup.add(buildRectFrame(-0.205), buildRectFrame(0.205), bridge);
-      group.add(specsGroup);
-      break;
-    }
-
     case 'owlAnalytical': {
       // Analíticos con Cejas: ojos resina + cejas articuladas + lentes redondos metálicos + piquito sutil
       const eyeGeo = new THREE.CapsuleGeometry(0.055, 0.082, 8, 16);
       eyeGeo.scale(1.0, 1.0, 0.5);
 
       const leftEye = new THREE.Mesh(eyeGeo, palette.eyeDark);
-      placeOnCurvedSurface(leftEye, -0.2, 0, 0.016, surfaceRadiusX);
+      placeOnCurvedSurface(leftEye, -0.2, 0, 0.018, surfaceRadiusX);
       const rightEye = new THREE.Mesh(eyeGeo, palette.eyeDark);
-      placeOnCurvedSurface(rightEye, 0.2, 0, 0.016, surfaceRadiusX);
+      placeOnCurvedSurface(rightEye, 0.2, 0, 0.018, surfaceRadiusX);
 
       const glintGeo = new THREE.SphereGeometry(0.022, 10, 10);
       for (const eye of [leftEye, rightEye]) {
@@ -941,18 +575,18 @@ export function buildToyFace(
       const browGeo = new THREE.CapsuleGeometry(0.021, 0.15, 6, 12);
       browGeo.rotateZ(Math.PI / 2);
       leftBrow = new THREE.Mesh(browGeo, palette.secondaryVinyl);
-      placeOnCurvedSurface(leftBrow, -0.205, 0.165, 0.038, surfaceRadiusX);
+      placeOnCurvedSurface(leftBrow, -0.205, 0.165, 0.04, surfaceRadiusX);
       leftBrow.rotation.z = -0.12;
 
       rightBrow = new THREE.Mesh(browGeo, palette.secondaryVinyl);
-      placeOnCurvedSurface(rightBrow, 0.205, 0.165, 0.038, surfaceRadiusX);
+      placeOnCurvedSurface(rightBrow, 0.205, 0.165, 0.04, surfaceRadiusX);
       rightBrow.rotation.z = 0.12;
       group.add(leftBrow, rightBrow);
 
       const beakGeo = new THREE.ConeGeometry(0.052, 0.1, 16);
       beakGeo.rotateX(Math.PI * 0.85);
       const beak = new THREE.Mesh(beakGeo, palette.satinMetal);
-      beak.position.set(0, -0.115, 0.048);
+      beak.position.set(0, -0.115, 0.05);
       group.add(beak);
 
       const specsGroup = new THREE.Group();
@@ -965,7 +599,7 @@ export function buildToyFace(
         const lens = new THREE.Mesh(lensGeo, palette.frostedGlass);
         lens.position.z = 0.003;
         frameWrap.add(rim, lens);
-        placeOnCurvedSurface(frameWrap, side * 0.2, 0, 0.052, surfaceRadiusX);
+        placeOnCurvedSurface(frameWrap, side * 0.2, 0, 0.054, surfaceRadiusX);
         specsGroup.add(frameWrap);
       }
 
@@ -973,65 +607,84 @@ export function buildToyFace(
         new THREE.TorusGeometry(0.052, 0.014, 10, 20, Math.PI),
         palette.satinMetal
       );
-      bridge.position.set(0, 0.02, 0.054);
+      bridge.position.set(0, 0.02, 0.056);
       specsGroup.add(bridge);
       group.add(specsGroup);
       break;
     }
 
     case 'ledVisor': {
-      // Visor LED: placa negra cristalina curvada exactamente según el radio frontal de la silueta
-      const visorShape = createRoundedRectShape(0.8, 0.39, 0.17);
+      // Visor LED: placa negra cristalina adelantada y curvada con precisión para no hundirse en ninguna silueta
+      const bendStrength = surfaceRadiusX > 1.9 ? 0 : surfaceRadiusX > 1.2 ? 0.65 : 0.82;
+      const visorBaseZ = 0.036;
+
+      const visorShape = createRoundedRectShape(0.74, 0.36, 0.155);
       const visorGeo = new THREE.ExtrudeGeometry(visorShape, {
-        depth: 0.044,
+        depth: 0.036,
         bevelEnabled: true,
         bevelSegments: 8,
-        bevelSize: 0.028,
-        bevelThickness: 0.03,
+        bevelSize: 0.022,
+        bevelThickness: 0.024,
         curveSegments: 20,
       });
       visorGeo.center();
-      bendGeometryAlongX(visorGeo, surfaceRadiusX, 0.92);
+      if (bendStrength > 0) {
+        bendGeometryAlongX(visorGeo, surfaceRadiusX, bendStrength);
+      }
       const visorMesh = new THREE.Mesh(visorGeo, palette.darkVisorGlass);
-      visorMesh.position.set(0, 0, 0.006);
+      visorMesh.position.set(0, 0, visorBaseZ);
       group.add(visorMesh);
 
-      const bezelShape = createRoundedRectShape(0.85, 0.44, 0.19);
-      const holePath = createRoundedRectShape(0.79, 0.38, 0.16);
+      const bezelShape = createRoundedRectShape(0.79, 0.41, 0.175);
+      const holePath = createRoundedRectShape(0.73, 0.35, 0.148);
       bezelShape.holes.push(holePath);
       const bezelGeo = new THREE.ExtrudeGeometry(bezelShape, {
-        depth: 0.024,
+        depth: 0.026,
         bevelEnabled: true,
-        bevelSize: 0.009,
-        bevelThickness: 0.009,
+        bevelSize: 0.008,
+        bevelThickness: 0.008,
         bevelSegments: 4,
         curveSegments: 20,
       });
       bezelGeo.center();
-      bendGeometryAlongX(bezelGeo, surfaceRadiusX, 0.92);
+      if (bendStrength > 0) {
+        bendGeometryAlongX(bezelGeo, surfaceRadiusX, bendStrength);
+      }
       const bezelMesh = new THREE.Mesh(bezelGeo, palette.satinMetal);
-      bezelMesh.position.set(0, 0, 0.012);
+      bezelMesh.position.set(0, 0, visorBaseZ + 0.004);
       group.add(bezelMesh);
 
-      const ledZ = 0.048;
+      // Ojos LED claramente por delante del cristal del visor (sin z-fighting ni recorte)
+      const ledZ = visorBaseZ + 0.052;
+      const placeLed = (obj: THREE.Object3D, lx: number, ly: number) => {
+        if (bendStrength > 0) {
+          const safeR = Math.max(0.55, surfaceRadiusX);
+          const dropZ = -((lx * lx) / (2 * safeR)) * bendStrength;
+          const yaw = Math.asin(THREE.MathUtils.clamp(lx / safeR, -0.58, 0.58)) * 0.68;
+          obj.position.set(lx, ly, ledZ + dropZ);
+          obj.rotation.y += yaw;
+        } else {
+          obj.position.set(lx, ly, ledZ);
+        }
+      };
 
       ledNormalGroup = new THREE.Group();
-      const ledPillGeo = new THREE.CapsuleGeometry(0.046, 0.105, 8, 16);
-      ledPillGeo.scale(1, 1, 0.32);
+      const ledPillGeo = new THREE.CapsuleGeometry(0.044, 0.098, 8, 16);
+      ledPillGeo.scale(1, 1, 0.34);
       const ledL = new THREE.Mesh(ledPillGeo, palette.emissiveCore);
-      placeOnCurvedSurface(ledL, -0.19, 0, ledZ, surfaceRadiusX);
+      placeLed(ledL, -0.175, 0);
       const ledR = new THREE.Mesh(ledPillGeo, palette.emissiveCore);
-      placeOnCurvedSurface(ledR, 0.19, 0, ledZ, surfaceRadiusX);
+      placeLed(ledR, 0.175, 0);
       ledNormalGroup.add(ledL, ledR);
       blinkTargets.push(ledL, ledR);
       pupilsGroup.add(ledNormalGroup);
 
       ledBarsGroup = new THREE.Group();
-      const barGeo = new THREE.BoxGeometry(0.034, 0.135, 0.018);
-      for (const side of [-0.19, 0.19]) {
+      const barGeo = new THREE.BoxGeometry(0.032, 0.128, 0.018);
+      for (const side of [-0.175, 0.175]) {
         for (let b = -1; b <= 1; b += 1) {
           const bar = new THREE.Mesh(barGeo, palette.emissiveCore);
-          placeOnCurvedSurface(bar, side + b * 0.052, 0, ledZ, surfaceRadiusX);
+          placeLed(bar, side + b * 0.048, 0);
           ledBarsGroup.add(bar);
         }
       }
@@ -1039,11 +692,11 @@ export function buildToyFace(
       pupilsGroup.add(ledBarsGroup);
 
       ledHappyGroup = new THREE.Group();
-      const happyArcGeo = new THREE.TorusGeometry(0.08, 0.022, 10, 24, Math.PI * 0.85);
-      for (const side of [-0.19, 0.19]) {
+      const happyArcGeo = new THREE.TorusGeometry(0.074, 0.021, 10, 24, Math.PI * 0.85);
+      for (const side of [-0.175, 0.175]) {
         const happy = new THREE.Mesh(happyArcGeo, palette.emissiveCore);
         happy.rotation.z = Math.PI * 0.075;
-        placeOnCurvedSurface(happy, side, -0.02, ledZ, surfaceRadiusX);
+        placeLed(happy, side, -0.02);
         ledHappyGroup.add(happy);
       }
       ledHappyGroup.visible = false;
@@ -1057,9 +710,9 @@ export function buildToyFace(
       bigEyeGeo.scale(0.94, 1.14, 0.48);
 
       const leftEye = new THREE.Mesh(bigEyeGeo, palette.eyeDark);
-      placeOnCurvedSurface(leftEye, -0.2, 0.02, 0.016, surfaceRadiusX);
+      placeOnCurvedSurface(leftEye, -0.2, 0.02, 0.018, surfaceRadiusX);
       const rightEye = new THREE.Mesh(bigEyeGeo, palette.eyeDark);
-      placeOnCurvedSurface(rightEye, 0.2, 0.02, 0.016, surfaceRadiusX);
+      placeOnCurvedSurface(rightEye, 0.2, 0.02, 0.018, surfaceRadiusX);
 
       const mainSparkleGeo = new THREE.SphereGeometry(0.036, 12, 12);
       const subSparkleGeo = new THREE.SphereGeometry(0.018, 8, 8);
@@ -1077,9 +730,9 @@ export function buildToyFace(
       const blushGeo = new THREE.SphereGeometry(0.072, 14, 12);
       blushGeo.scale(1.3, 0.7, 0.22);
       const blushL = new THREE.Mesh(blushGeo, palette.blushVinyl);
-      placeOnCurvedSurface(blushL, -0.32, -0.11, 0.008, surfaceRadiusX);
+      placeOnCurvedSurface(blushL, -0.32, -0.11, 0.01, surfaceRadiusX);
       const blushR = new THREE.Mesh(blushGeo, palette.blushVinyl);
-      placeOnCurvedSurface(blushR, 0.32, -0.11, 0.008, surfaceRadiusX);
+      placeOnCurvedSurface(blushR, 0.32, -0.11, 0.01, surfaceRadiusX);
       group.add(blushL, blushR);
 
       const smile = new THREE.Mesh(
@@ -1087,7 +740,7 @@ export function buildToyFace(
         palette.eyeDark
       );
       smile.rotation.z = Math.PI + Math.PI * 0.075;
-      smile.position.set(0, -0.088, 0.028);
+      smile.position.set(0, -0.088, 0.03);
       group.add(smile);
       break;
     }
@@ -1098,14 +751,14 @@ export function buildToyFace(
       leftEyeGeo.scale(1, 1, 0.44);
       const leftEyeMat = createEmissiveCoreMaterial('#E9D5FF', 0.9);
       const leftEye = new THREE.Mesh(leftEyeGeo, leftEyeMat);
-      placeOnCurvedSurface(leftEye, -0.185, 0, 0.016, surfaceRadiusX);
+      placeOnCurvedSurface(leftEye, -0.185, 0, 0.018, surfaceRadiusX);
       pupilsGroup.add(leftEye);
       blinkTargets.push(leftEye);
 
       const browGeo = new THREE.CapsuleGeometry(0.018, 0.13, 6, 10);
       browGeo.rotateZ(Math.PI / 2);
       leftBrow = new THREE.Mesh(browGeo, palette.satinMetal);
-      placeOnCurvedSurface(leftBrow, -0.185, 0.13, 0.028, surfaceRadiusX);
+      placeOnCurvedSurface(leftBrow, -0.185, 0.13, 0.03, surfaceRadiusX);
       leftBrow.rotation.z = -0.18;
       group.add(leftBrow);
 
@@ -1141,7 +794,7 @@ export function buildToyFace(
       scannerReticle = reticleGroup;
 
       monocleGroup.add(outerRing, sideLug, scannerLens, reticleGroup);
-      placeOnCurvedSurface(monocleGroup, 0.185, 0.01, 0.038, surfaceRadiusX);
+      placeOnCurvedSurface(monocleGroup, 0.185, 0.01, 0.04, surfaceRadiusX);
       group.add(monocleGroup);
       break;
     }
@@ -1152,9 +805,9 @@ export function buildToyFace(
       pillGeo.scale(1, 1, 0.48);
 
       const leftEye = new THREE.Mesh(pillGeo, palette.eyeDark);
-      placeOnCurvedSurface(leftEye, -0.185, 0.02, 0.018, surfaceRadiusX);
+      placeOnCurvedSurface(leftEye, -0.185, 0.02, 0.02, surfaceRadiusX);
       const rightEye = new THREE.Mesh(pillGeo, palette.eyeDark);
-      placeOnCurvedSurface(rightEye, 0.185, 0.02, 0.018, surfaceRadiusX);
+      placeOnCurvedSurface(rightEye, 0.185, 0.02, 0.02, surfaceRadiusX);
 
       const glintGeo = new THREE.SphereGeometry(0.018, 8, 8);
       for (const eye of [leftEye, rightEye]) {
@@ -1174,9 +827,9 @@ export function buildToyFace(
       eyeGeo.scale(1.05, 0.85, 0.46);
 
       const leftEye = new THREE.Mesh(eyeGeo, palette.eyeDark);
-      placeOnCurvedSurface(leftEye, -0.19, -0.01, 0.016, surfaceRadiusX);
+      placeOnCurvedSurface(leftEye, -0.19, -0.01, 0.018, surfaceRadiusX);
       const rightEye = new THREE.Mesh(eyeGeo, palette.eyeDark);
-      placeOnCurvedSurface(rightEye, 0.19, -0.01, 0.016, surfaceRadiusX);
+      placeOnCurvedSurface(rightEye, 0.19, -0.01, 0.018, surfaceRadiusX);
 
       const glintGeo = new THREE.SphereGeometry(0.02, 8, 8);
       for (const eye of [leftEye, rightEye]) {
@@ -1187,16 +840,16 @@ export function buildToyFace(
 
       const lidGeo = new RoundedBoxGeometry(0.195, 0.064, 0.044, 4, 0.022);
       leftBrow = new THREE.Mesh(lidGeo, palette.softAccentVinyl);
-      placeOnCurvedSurface(leftBrow, -0.19, 0.052, 0.032, surfaceRadiusX);
+      placeOnCurvedSurface(leftBrow, -0.19, 0.052, 0.034, surfaceRadiusX);
       rightBrow = new THREE.Mesh(lidGeo, palette.softAccentVinyl);
-      placeOnCurvedSurface(rightBrow, 0.19, 0.052, 0.032, surfaceRadiusX);
+      placeOnCurvedSurface(rightBrow, 0.19, 0.052, 0.034, surfaceRadiusX);
 
       const smirk = new THREE.Mesh(
         new THREE.TorusGeometry(0.056, 0.014, 8, 18, Math.PI * 0.7),
         palette.eyeDark
       );
       smirk.rotation.z = Math.PI + 0.32;
-      smirk.position.set(0.02, -0.105, 0.026);
+      smirk.position.set(0.02, -0.105, 0.028);
 
       pupilsGroup.add(leftEye, rightEye);
       blinkTargets.push(leftEye, rightEye);
@@ -1209,11 +862,11 @@ export function buildToyFace(
       const arcGeo = new THREE.TorusGeometry(0.088, 0.024, 10, 24, Math.PI * 0.86);
       const arcL = new THREE.Mesh(arcGeo, palette.eyeDark);
       arcL.rotation.z = Math.PI * 0.07;
-      placeOnCurvedSurface(arcL, -0.19, -0.02, 0.022, surfaceRadiusX);
+      placeOnCurvedSurface(arcL, -0.19, -0.02, 0.024, surfaceRadiusX);
 
       const arcR = new THREE.Mesh(arcGeo, palette.eyeDark);
       arcR.rotation.z = Math.PI * 0.07;
-      placeOnCurvedSurface(arcR, 0.19, -0.02, 0.022, surfaceRadiusX);
+      placeOnCurvedSurface(arcR, 0.19, -0.02, 0.024, surfaceRadiusX);
 
       pupilsGroup.add(arcL, arcR);
       blinkTargets.push(arcL, arcR);
@@ -1221,16 +874,16 @@ export function buildToyFace(
       const blushGeo = new THREE.SphereGeometry(0.06, 12, 10);
       blushGeo.scale(1.3, 0.65, 0.22);
       const blushL = new THREE.Mesh(blushGeo, palette.blushVinyl);
-      placeOnCurvedSurface(blushL, -0.305, -0.098, 0.01, surfaceRadiusX);
+      placeOnCurvedSurface(blushL, -0.305, -0.098, 0.012, surfaceRadiusX);
       const blushR = new THREE.Mesh(blushGeo, palette.blushVinyl);
-      placeOnCurvedSurface(blushR, 0.305, -0.098, 0.01, surfaceRadiusX);
+      placeOnCurvedSurface(blushR, 0.305, -0.098, 0.012, surfaceRadiusX);
 
       const smile = new THREE.Mesh(
         new THREE.TorusGeometry(0.052, 0.014, 8, 20, Math.PI * 0.85),
         palette.eyeDark
       );
       smile.rotation.z = Math.PI + Math.PI * 0.075;
-      smile.position.set(0, -0.095, 0.026);
+      smile.position.set(0, -0.095, 0.028);
       group.add(blushL, blushR, smile);
       break;
     }
@@ -1242,9 +895,9 @@ export function buildToyFace(
       neatEyeGeo.scale(0.92, 1.18, 0.5);
 
       const leftEye = new THREE.Mesh(neatEyeGeo, palette.eyeDark);
-      placeOnCurvedSurface(leftEye, -0.175, 0.02, 0.018, surfaceRadiusX);
+      placeOnCurvedSurface(leftEye, -0.175, 0.02, 0.02, surfaceRadiusX);
       const rightEye = new THREE.Mesh(neatEyeGeo, palette.eyeDark);
-      placeOnCurvedSurface(rightEye, 0.175, 0.02, 0.018, surfaceRadiusX);
+      placeOnCurvedSurface(rightEye, 0.175, 0.02, 0.02, surfaceRadiusX);
 
       const glintGeo = new THREE.SphereGeometry(0.022, 10, 10);
       for (const eye of [leftEye, rightEye]) {
@@ -1259,11 +912,11 @@ export function buildToyFace(
       const tinyBrowGeo = new THREE.CapsuleGeometry(0.015, 0.072, 6, 10);
       tinyBrowGeo.rotateZ(Math.PI / 2);
       leftBrow = new THREE.Mesh(tinyBrowGeo, palette.eyeDark);
-      placeOnCurvedSurface(leftBrow, -0.175, 0.132, 0.02, surfaceRadiusX);
+      placeOnCurvedSurface(leftBrow, -0.175, 0.132, 0.022, surfaceRadiusX);
       leftBrow.rotation.z = 0.1;
 
       rightBrow = new THREE.Mesh(tinyBrowGeo, palette.eyeDark);
-      placeOnCurvedSurface(rightBrow, 0.175, 0.132, 0.02, surfaceRadiusX);
+      placeOnCurvedSurface(rightBrow, 0.175, 0.132, 0.022, surfaceRadiusX);
       rightBrow.rotation.z = -0.1;
 
       const neatMouth = new THREE.Mesh(
@@ -1271,7 +924,7 @@ export function buildToyFace(
         palette.eyeDark
       );
       neatMouth.rotation.z = Math.PI / 2;
-      neatMouth.position.set(0, -0.082, 0.02);
+      neatMouth.position.set(0, -0.082, 0.022);
 
       group.add(leftBrow, rightBrow, neatMouth);
       break;
@@ -1292,7 +945,7 @@ export function buildToyFace(
 }
 
 // ============================================================================
-// 3. ACCESORIOS 3D CALIBRADOS CON ANCHORPOINTS POR SILUETA
+// 3. ACCESORIOS 3D CURADOS (7 OPCIONES LIMPIAS Y COHERENTES)
 // ============================================================================
 export function buildToyAccessory(
   accessory: ToyHeadAccessory,
@@ -1300,210 +953,136 @@ export function buildToyAccessory(
   anchors: SilhouetteAnchors
 ): BuiltAccessoryParts {
   const group = new THREE.Group();
-  let orbitRingA: THREE.Object3D | null = null;
-  let orbitRingB: THREE.Object3D | null = null;
-  let hingedLid: THREE.Object3D | null = null;
-  let floatingHalo: THREE.Object3D | null = null;
+  let swayTarget: THREE.Object3D | null = null;
 
-  const { topAnchor, earAnchors, chestAnchor, orbitRadii, faceAnchor } = anchors;
+  const { topAnchor, earAnchors } = anchors;
 
   switch (accessory) {
-    case 'techVisorBadge': {
-      // Visera Técnica curva asentada limpiamente sobre la frente (nunca un tubo clavado en una punta)
-      const visorGroup = new THREE.Group();
-      visorGroup.position.set(0, topAnchor.foreheadY, topAnchor.foreheadZ);
-      visorGroup.scale.setScalar(topAnchor.capScale);
+    case 'none': {
+      // 1. Ninguno (Limpio)
+      break;
+    }
 
-      // Banda frontal ergonómica que abraza la frente
-      const bandPoints = [
-        new THREE.Vector3(-0.34, -0.01, -0.14),
-        new THREE.Vector3(-0.2, 0.015, -0.03),
-        new THREE.Vector3(0, 0.025, 0.01),
-        new THREE.Vector3(0.2, 0.015, -0.03),
-        new THREE.Vector3(0.34, -0.01, -0.14),
-      ];
-      const bandCurve = new THREE.CatmullRomCurve3(bandPoints);
-      const bandGeo = new THREE.TubeGeometry(bandCurve, 28, 0.042, 12, false);
-      const browBand = new THREE.Mesh(bandGeo, palette.secondaryVinyl);
+    case 'streetCap': {
+      // 2. Gorra Street: gorra redondeada de vinilo con visera curva apoyada prolija arriba
+      const capGroup = new THREE.Group();
+      capGroup.position.set(topAnchor.x, topAnchor.y - 0.04, topAnchor.z);
+      capGroup.rotation.set(-0.08 + topAnchor.tiltX, 0, topAnchor.tiltZ);
+      capGroup.scale.set(topAnchor.headScaleX, 1.0, topAnchor.headScaleZ);
 
-      // Ala metálica satinada curva hacia adelante
-      const brimShape = createRoundedRectShape(0.66, 0.24, 0.11);
+      // Copa hemisférica mullida de vinilo
+      const crownGeo = new THREE.SphereGeometry(
+        0.39,
+        32,
+        20,
+        0,
+        Math.PI * 2,
+        0,
+        Math.PI * 0.56
+      );
+      crownGeo.scale(1.06, 0.72, 1.04);
+      const crown = new THREE.Mesh(crownGeo, palette.secondaryVinyl);
+      crown.position.y = -0.02;
+
+      // Banda inferior sutil de terminación
+      const sweatBand = new THREE.Mesh(
+        new THREE.TorusGeometry(0.4, 0.028, 12, 36),
+        palette.softAccentVinyl
+      );
+      sweatBand.rotation.x = Math.PI / 2;
+      sweatBand.scale.set(1.04, 1.02, 1.0);
+      sweatBand.position.y = 0.01;
+
+      // Botoncito superior clásico de gorra
+      const topButton = new THREE.Mesh(
+        new THREE.SphereGeometry(0.044, 14, 12),
+        palette.softAccentVinyl
+      );
+      topButton.scale.set(1.0, 0.58, 1.0);
+      topButton.position.set(0, 0.265, 0);
+
+      // Visera curva hacia adelante
+      const brimShape = createRoundedRectShape(0.62, 0.34, 0.16);
       const brimGeo = new THREE.ExtrudeGeometry(brimShape, {
-        depth: 0.028,
+        depth: 0.036,
         bevelEnabled: true,
-        bevelSize: 0.01,
-        bevelThickness: 0.01,
-        bevelSegments: 4,
-        curveSegments: 18,
+        bevelSize: 0.014,
+        bevelThickness: 0.014,
+        bevelSegments: 5,
+        curveSegments: 20,
       });
       brimGeo.center();
-      bendGeometryAlongX(brimGeo, Math.min(1.1, faceAnchor.surfaceRadiusX), 0.75);
-      const brim = new THREE.Mesh(brimGeo, palette.satinMetal);
-      brim.rotation.x = Math.PI / 2 + 0.18;
-      brim.position.set(0, -0.012, 0.095);
+      bendGeometryAlongX(brimGeo, 0.95, 0.55);
+      const brim = new THREE.Mesh(brimGeo, palette.secondaryVinyl);
+      brim.rotation.x = Math.PI / 2 + 0.14;
+      brim.position.set(0, 0.02, 0.39);
 
-      const capPip = new THREE.Mesh(
-        new RoundedBoxGeometry(0.14, 0.034, 0.034, 3, 0.012),
+      // Parche frontal minimalista sobre la gorra
+      const patch = new THREE.Mesh(
+        new RoundedBoxGeometry(0.14, 0.075, 0.028, 3, 0.014),
         palette.emissiveCore
       );
-      capPip.position.set(0, 0.022, 0.055);
+      patch.position.set(0, 0.115, 0.365);
+      patch.rotation.x = -0.28;
 
-      visorGroup.add(browBand, brim, capPip);
-      group.add(visorGroup);
-
-      // Insignia geométrica apoyada al ras sobre chestAnchor real
-      const badgeGroup = new THREE.Group();
-      badgeGroup.position.set(chestAnchor.xOffsetBadge, chestAnchor.y, chestAnchor.z);
-      badgeGroup.rotation.x = chestAnchor.tiltX;
-
-      const hexFrame = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.088, 0.088, 0.024, 6),
-        palette.accentMetal
-      );
-      hexFrame.rotation.x = Math.PI / 2;
-      const badgeCore = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.05, 0),
-        palette.emissiveCore
-      );
-      badgeCore.position.z = 0.018;
-      badgeGroup.add(hexFrame, badgeCore);
-      group.add(badgeGroup);
+      capGroup.add(crown, sweatBand, topButton, brim, patch);
+      group.add(capGroup);
       break;
     }
 
-    case 'compassAntenna': {
-      // Antena Brújula: si la silueta termina en punta, usa base acoplada en el lateral curvo
-      const mastGroup = new THREE.Group();
-      mastGroup.position.set(topAnchor.x, topAnchor.y, topAnchor.z);
-      mastGroup.rotation.set(topAnchor.tiltX, 0, topAnchor.tiltZ);
-
-      const saddleGeo = topAnchor.isPointedApex
-        ? new THREE.SphereGeometry(0.105, 20, 14)
-        : new THREE.CylinderGeometry(0.095, 0.135, 0.065, 22);
-      if (topAnchor.isPointedApex) {
-        saddleGeo.scale(1.12, 0.62, 1.05);
-      }
-      const baseCollar = new THREE.Mesh(saddleGeo, palette.secondaryVinyl);
-      baseCollar.position.y = topAnchor.isPointedApex ? -0.015 : 0.01;
-
-      const trimRing = new THREE.Mesh(
-        new THREE.TorusGeometry(0.075, 0.014, 10, 24),
-        palette.accentMetal
-      );
-      trimRing.rotation.x = Math.PI / 2;
-      trimRing.position.y = 0.032;
-
-      const stem = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.02, 0.028, 0.22, 16),
-        palette.satinMetal
-      );
-      stem.position.y = 0.135;
-
-      const compassRing = new THREE.Mesh(
-        new THREE.TorusGeometry(0.09, 0.014, 12, 28),
-        palette.satinMetal
-      );
-      compassRing.position.y = 0.255;
-
-      const glowingTip = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.062, 0),
-        palette.emissiveCore
-      );
-      glowingTip.scale.set(0.85, 1.32, 0.85);
-      glowingTip.position.y = 0.255;
-      floatingHalo = compassRing;
-
-      mastGroup.add(baseCollar, trimRing, stem, compassRing, glowingTip);
-      group.add(mastGroup);
-      break;
-    }
-
-    case 'chestCoreHalo': {
-      // Halo Orbital + Núcleo apoyado exactamente sobre chestAnchor y orbitRadii
-      const coreGroup = new THREE.Group();
-      coreGroup.position.set(0, chestAnchor.y, chestAnchor.z);
-      coreGroup.rotation.x = chestAnchor.tiltX;
-
-      const bezel = new THREE.Mesh(
-        new THREE.TorusGeometry(0.098, 0.02, 14, 30),
-        palette.satinMetal
-      );
-      const coreGem = new THREE.Mesh(
-        new THREE.SphereGeometry(0.078, 20, 16),
-        palette.emissiveCore
-      );
-      coreGem.scale.set(1, 1, 0.5);
-      coreGroup.add(bezel, coreGem);
-      group.add(coreGroup);
-
-      const halo = new THREE.Mesh(
-        new THREE.TorusGeometry(orbitRadii.haloRadius, 0.024, 14, 48),
-        palette.emissiveCore
-      );
-      halo.rotation.x = Math.PI / 2 - 0.14;
-      halo.position.set(0, orbitRadii.haloY, 0);
-      floatingHalo = halo;
-      group.add(halo);
-      break;
-    }
-
-    case 'studioHeadphones': {
-      // Auriculares de Estudio: vincha generada a medida sobre earAnchors reales (sin atravesar ni flotar)
+    case 'chunkyHeadphones': {
+      // 3. Auriculares Chunky: vincha gruesa y copas acolchadas abrazando los costados reales
       const hpGroup = new THREE.Group();
       const hw = earAnchors.halfWidthX;
       const ey = earAnchors.y;
       const ez = earAnchors.z;
-      const topY = ey + earAnchors.archHeight;
-      // En siluetas en punta (flameDrop / roundedDiamond), inclinar sutilmente el arco hacia atrás para rodear la punta sin atravesarla
-      const crownZ = topAnchor.isPointedApex ? -0.14 : ez * 0.15;
+      const topY = ey + earAnchors.archHeight + 0.04;
 
       const archPoints = [
-        new THREE.Vector3(-hw - 0.02, ey + 0.04, ez),
-        new THREE.Vector3(-hw - 0.01, ey + earAnchors.archHeight * 0.46, ez * 0.7 + crownZ * 0.3),
-        new THREE.Vector3(-hw * 0.66, ey + earAnchors.archHeight * 0.88, crownZ * 0.85),
-        new THREE.Vector3(0, topY, crownZ),
-        new THREE.Vector3(hw * 0.66, ey + earAnchors.archHeight * 0.88, crownZ * 0.85),
-        new THREE.Vector3(hw + 0.01, ey + earAnchors.archHeight * 0.46, ez * 0.7 + crownZ * 0.3),
-        new THREE.Vector3(hw + 0.02, ey + 0.04, ez),
+        new THREE.Vector3(-hw - 0.03, ey + 0.05, ez),
+        new THREE.Vector3(-hw - 0.02, ey + earAnchors.archHeight * 0.5, ez * 0.6),
+        new THREE.Vector3(-hw * 0.68, ey + earAnchors.archHeight * 0.92, ez * 0.25),
+        new THREE.Vector3(0, topY, ez * 0.1),
+        new THREE.Vector3(hw * 0.68, ey + earAnchors.archHeight * 0.92, ez * 0.25),
+        new THREE.Vector3(hw + 0.02, ey + earAnchors.archHeight * 0.5, ez * 0.6),
+        new THREE.Vector3(hw + 0.03, ey + 0.05, ez),
       ];
       const archCurve = new THREE.CatmullRomCurve3(archPoints);
-      const bandGeo = new THREE.TubeGeometry(archCurve, 44, 0.026, 12, false);
-      hpGroup.add(new THREE.Mesh(bandGeo, palette.satinMetal));
+      const bandGeo = new THREE.TubeGeometry(archCurve, 48, 0.044, 14, false);
+      hpGroup.add(new THREE.Mesh(bandGeo, palette.secondaryVinyl));
 
-      // Almohadilla superior acolchada en el centro de la diadema
+      // Almohadilla chunky superior en el centro de la diadema
       const padPoints = archPoints.slice(2, 5);
       const padCurve = new THREE.CatmullRomCurve3(padPoints);
-      const padGeo = new THREE.TubeGeometry(padCurve, 22, 0.038, 12, false);
-      hpGroup.add(new THREE.Mesh(padGeo, palette.secondaryVinyl));
+      const padGeo = new THREE.TubeGeometry(padCurve, 24, 0.058, 14, false);
+      hpGroup.add(new THREE.Mesh(padGeo, palette.softAccentVinyl));
 
       const buildEarCup = (dir: -1 | 1) => {
         const cup = new THREE.Group();
         cup.position.set(dir * hw, ey, ez + 0.01);
         cup.rotation.z = dir * earAnchors.cupTiltZ;
 
-        // Almohadilla de vinilo suave apoyada directamente contra el costado (hacia afuera)
+        // Almohadilla chunky mullida apoyada contra el costado
         const cushion = new THREE.Mesh(
-          new THREE.TorusGeometry(0.125, 0.044, 14, 28),
+          new THREE.TorusGeometry(0.14, 0.056, 16, 30),
           palette.secondaryVinyl
         );
         cushion.rotation.y = Math.PI / 2;
-        cushion.position.x = dir * 0.032;
+        cushion.position.x = dir * 0.036;
 
-        // Copa exterior metálica satinada
-        const shell = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.135, 0.155, 0.078, 26),
-          palette.accentMetal
-        );
-        shell.rotation.z = Math.PI / 2;
-        shell.position.x = dir * 0.075;
+        // Copa exterior redondeada tipo vinilo/estudio
+        const shellGeo = new THREE.SphereGeometry(0.165, 24, 18);
+        shellGeo.scale(0.54, 1.0, 1.0);
+        const shell = new THREE.Mesh(shellGeo, palette.accentMetal);
+        shell.position.x = dir * 0.095;
 
-        // Arito luminoso exterior
+        // Arito exterior luminoso sutil
         const accentRing = new THREE.Mesh(
-          new THREE.TorusGeometry(0.105, 0.013, 10, 26),
+          new THREE.TorusGeometry(0.105, 0.015, 10, 26),
           palette.emissiveCore
         );
         accentRing.rotation.y = Math.PI / 2;
-        accentRing.position.x = dir * 0.116;
+        accentRing.position.x = dir * 0.168;
 
         cup.add(cushion, shell, accentRing);
         return cup;
@@ -1514,261 +1093,196 @@ export function buildToyAccessory(
       break;
     }
 
-    case 'twinAtomRings': {
-      // Anillos Orbitales calibrados dinámicamente al ancho real de cada silueta
-      const rA = orbitRadii.atomRingA;
-      const rB = orbitRadii.atomRingB;
+    case 'miniCrown': {
+      // 4. Coronita Mini: pequeña corona dorada mate inclinada suavemente de costado arriba
+      const crownGroup = new THREE.Group();
+      crownGroup.position.set(topAnchor.x + 0.14, topAnchor.y + 0.015, topAnchor.z + 0.03);
+      crownGroup.rotation.set(0.06 + topAnchor.tiltX, -0.15, -0.22 + topAnchor.tiltZ);
 
-      const ringA = new THREE.Group();
-      const torusA = new THREE.Mesh(
-        new THREE.TorusGeometry(rA, 0.016, 12, 64),
-        palette.satinMetal
-      );
-      const nodeA = new THREE.Mesh(
-        new THREE.SphereGeometry(0.05, 14, 14),
-        palette.emissiveCore
-      );
-      nodeA.position.set(rA, 0, 0);
-      ringA.add(torusA, nodeA);
-      ringA.rotation.set(1.12, 0.42, 0.28);
+      const goldMat = createSatinMetalMaterial('#F5B82E', {
+        metalness: 0.52,
+        roughness: 0.34,
+      });
+      const pearlMat = createVinylMaterial('#FEF3C7', {
+        roughness: 0.36,
+        clearcoat: 0.25,
+      });
 
-      const ringB = new THREE.Group();
-      const torusB = new THREE.Mesh(
-        new THREE.TorusGeometry(rB, 0.013, 12, 64),
-        palette.accentMetal
+      // Aro base redondeado
+      const baseBand = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.175, 0.155, 0.085, 28, 1, false),
+        goldMat
       );
-      const nodeB = new THREE.Mesh(
-        new THREE.SphereGeometry(0.04, 14, 14),
-        palette.emissiveCore
-      );
-      nodeB.position.set(-rB, 0, 0);
-      ringB.add(torusB, nodeB);
-      ringB.rotation.set(1.25, -0.52, -0.35);
+      baseBand.position.y = 0.04;
 
-      orbitRingA = ringA;
-      orbitRingB = ringB;
-      group.add(ringA, ringB);
+      const lowerRim = new THREE.Mesh(
+        new THREE.TorusGeometry(0.158, 0.022, 12, 30),
+        goldMat
+      );
+      lowerRim.rotation.x = Math.PI / 2;
+      lowerRim.position.y = 0.01;
+      crownGroup.add(baseBand, lowerRim);
+
+      // 5 puntitas redondeadas con perlitas arriba
+      const pointCount = 5;
+      const spikeGeo = new THREE.ConeGeometry(0.056, 0.125, 14);
+      const pearlGeo = new THREE.SphereGeometry(0.024, 12, 10);
+      for (let i = 0; i < pointCount; i += 1) {
+        const ang = (i / pointCount) * Math.PI * 2;
+        const px = Math.cos(ang) * 0.15;
+        const pz = Math.sin(ang) * 0.15;
+
+        const spike = new THREE.Mesh(spikeGeo, goldMat);
+        spike.position.set(px, 0.125, pz);
+        spike.rotation.z = -Math.cos(ang) * 0.14;
+        spike.rotation.x = Math.sin(ang) * 0.14;
+
+        const pearl = new THREE.Mesh(pearlGeo, pearlMat);
+        pearl.position.set(px * 1.07, 0.19, pz * 1.07);
+
+        crownGroup.add(spike, pearl);
+      }
+
+      group.add(crownGroup);
       break;
     }
 
-    case 'articulatedTab':
-    default: {
-      // Pestaña Articulada: en siluetas en punta se acopla como mini-compuerta lateral redondeada
-      const mountGroup = new THREE.Group();
-      mountGroup.position.set(topAnchor.x, topAnchor.y, topAnchor.z);
-      mountGroup.rotation.set(topAnchor.tiltX, 0, topAnchor.tiltZ);
+    case 'beanieHat': {
+      // 5. Gorrito Beanie: gorro redondeado suave con borde doblado y pompón arriba
+      const beanieGroup = new THREE.Group();
+      beanieGroup.position.set(topAnchor.x, topAnchor.y - 0.045, topAnchor.z - 0.01);
+      beanieGroup.rotation.set(-0.08 + topAnchor.tiltX, 0, topAnchor.tiltZ);
+      beanieGroup.scale.set(topAnchor.headScaleX, 1.0, topAnchor.headScaleZ);
 
-      const tabScale = topAnchor.isPointedApex ? 0.62 : topAnchor.capScale * 0.84;
-      mountGroup.scale.setScalar(tabScale);
-
-      if (topAnchor.isPointedApex) {
-        mountGroup.position.add(
-          new THREE.Vector3(-Math.sin(topAnchor.tiltZ) * 0.035, Math.cos(topAnchor.tiltZ) * 0.035, 0)
-        );
-        const collarPad = new THREE.Mesh(
-          new RoundedBoxGeometry(0.76, 0.09, 0.46, 4, 0.038),
-          palette.secondaryVinyl
-        );
-        collarPad.position.set(0, -0.02, 0);
-        mountGroup.add(collarPad);
-      }
-
-      const innerSlotGlow = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.68, 0.28),
-        palette.emissiveCore
+      // Domo mullido del gorrito
+      const domeGeo = new THREE.SphereGeometry(
+        0.38,
+        32,
+        22,
+        0,
+        Math.PI * 2,
+        0,
+        Math.PI * 0.58
       );
-      innerSlotGlow.rotation.x = -Math.PI / 2;
-      innerSlotGlow.position.set(0, 0.012, 0);
-      mountGroup.add(innerSlotGlow);
+      domeGeo.scale(1.04, 0.92, 1.02);
+      const dome = new THREE.Mesh(domeGeo, palette.secondaryVinyl);
+      dome.position.y = -0.01;
 
-      const lidPivot = new THREE.Group();
-      lidPivot.position.set(0, 0.018, -0.22);
-
-      const lidMesh = new THREE.Mesh(
-        new RoundedBoxGeometry(0.86, 0.065, 0.48, 5, 0.026),
+      // Borde doblado (cuff) grueso y suave
+      const cuff = new THREE.Mesh(
+        new THREE.TorusGeometry(0.375, 0.072, 16, 40),
         palette.softAccentVinyl
       );
-      lidMesh.position.set(0, 0.022, 0.22);
+      cuff.rotation.x = Math.PI / 2;
+      cuff.scale.set(1.04, 1.02, 1.0);
+      cuff.position.y = 0.035;
 
-      const folderTab = new THREE.Mesh(
-        new RoundedBoxGeometry(0.32, 0.055, 0.14, 4, 0.022),
+      // Pequeño pompón redondeado arriba
+      const pom = new THREE.Mesh(
+        new THREE.SphereGeometry(0.085, 18, 16),
+        palette.softAccentVinyl
+      );
+      pom.position.set(0, 0.365, -0.01);
+
+      beanieGroup.add(dome, cuff, pom);
+      group.add(beanieGroup);
+      break;
+    }
+
+    case 'retroAntenna': {
+      // 6. Antenita Retro: una sola antena corta, simpática y redondeada con puntita luminosa sutil
+      const antGroup = new THREE.Group();
+      antGroup.position.set(topAnchor.x, topAnchor.y - 0.01, topAnchor.z);
+      antGroup.rotation.set(topAnchor.tiltX, 0, topAnchor.tiltZ);
+
+      const baseCollar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.085, 0.115, 0.055, 22),
+        palette.secondaryVinyl
+      );
+      baseCollar.position.y = 0.02;
+
+      const swayPivot = new THREE.Group();
+      swayPivot.position.y = 0.04;
+
+      const stem = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.024, 0.16, 8, 16),
         palette.satinMetal
       );
-      folderTab.position.set(-0.2, 0.052, 0.38);
+      stem.position.y = 0.095;
 
-      lidPivot.add(lidMesh, folderTab);
-      hingedLid = lidPivot;
-      mountGroup.add(lidPivot);
-      group.add(mountGroup);
+      const ringDetail = new THREE.Mesh(
+        new THREE.TorusGeometry(0.044, 0.012, 10, 22),
+        palette.accentMetal
+      );
+      ringDetail.rotation.x = Math.PI / 2;
+      ringDetail.position.y = 0.115;
+
+      const tipBall = new THREE.Mesh(
+        new THREE.SphereGeometry(0.068, 20, 18),
+        palette.emissiveCore
+      );
+      tipBall.position.y = 0.215;
+
+      swayPivot.add(stem, ringDetail, tipBall);
+      swayTarget = swayPivot;
+
+      antGroup.add(baseCollar, swayPivot);
+      group.add(antGroup);
+      break;
+    }
+
+    case 'leafSprout': {
+      // 7. Brote / Hojita: pequeño brote minimalista verde con dos hojitas suaves saliendo desde arriba
+      const sproutGroup = new THREE.Group();
+      sproutGroup.position.set(topAnchor.x, topAnchor.y - 0.015, topAnchor.z);
+      sproutGroup.rotation.set(topAnchor.tiltX, 0, topAnchor.tiltZ);
+
+      const stemMat = createVinylMaterial('#10B981', {
+        roughness: 0.44,
+        clearcoat: 0.14,
+      });
+      const leafMat = createVinylMaterial('#34D399', {
+        roughness: 0.42,
+        clearcoat: 0.16,
+      });
+
+      const swayPivot = new THREE.Group();
+
+      // Tallito suave ligeramente curvo
+      const stemCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(0.012, 0.095, 0.006),
+        new THREE.Vector3(0, 0.19, 0),
+      ]);
+      const stemGeo = new THREE.TubeGeometry(stemCurve, 18, 0.022, 10, false);
+      const stemMesh = new THREE.Mesh(stemGeo, stemMat);
+
+      // Dos hojitas redondeadas suaves tipo Designer Toy
+      const leafGeo = new THREE.SphereGeometry(0.095, 18, 14);
+      leafGeo.scale(1.48, 0.44, 0.82);
+
+      const leftLeaf = new THREE.Mesh(leafGeo, leafMat);
+      leftLeaf.position.set(-0.115, 0.215, 0.01);
+      leftLeaf.rotation.set(0.18, 0.12, 0.42);
+
+      const rightLeaf = new THREE.Mesh(leafGeo, leafMat);
+      rightLeaf.position.set(0.115, 0.205, -0.01);
+      rightLeaf.rotation.set(-0.14, -0.12, -0.36);
+
+      swayPivot.add(stemMesh, leftLeaf, rightLeaf);
+      swayTarget = swayPivot;
+
+      sproutGroup.add(swayPivot);
+      group.add(sproutGroup);
       break;
     }
   }
 
-  return { group, orbitRingA, orbitRingB, hingedLid, floatingHalo };
+  return { group, swayTarget };
 }
 
 // ============================================================================
-// 4. PROPS FLOTANTES ARMÓNICOS Y COMPACTOS (SIN DISCOS GRISES VACÍOS)
-// ============================================================================
-export function buildFloatingProp(
-  propType: ToyFloatingProp,
-  palette: BotMaterialPalette,
-  anchors: SilhouetteAnchors
-): BuiltPropParts {
-  const orbitPivot = new THREE.Group();
-  const propRoot = new THREE.Group();
-  const { x, y, z, scale } = anchors.sidePropAnchor;
-
-  propRoot.position.set(x, y, z);
-  propRoot.scale.setScalar(scale);
-  // Orientación acogedora mirando suavemente hacia cámara y hacia el Kubo
-  propRoot.rotation.set(0.08, -0.28, 0);
-  orbitPivot.add(propRoot);
-
-  const chartBars: THREE.Mesh[] = [];
-  let spinningCoin: THREE.Object3D | null = null;
-  const trailParticles: THREE.Mesh[] = [];
-  const sortedCubes: THREE.Mesh[] = [];
-
-  switch (propType) {
-    case 'holoBarChart': {
-      // Mini tarjeta sólida satinada con 3 barritas redondeadas luminosas
-      const cardBack = new THREE.Mesh(
-        new RoundedBoxGeometry(0.38, 0.3, 0.036, 5, 0.016),
-        palette.secondaryVinyl
-      );
-      const cardRim = new THREE.Mesh(
-        new RoundedBoxGeometry(0.4, 0.03, 0.044, 4, 0.012),
-        palette.satinMetal
-      );
-      cardRim.position.y = -0.15;
-      propRoot.add(cardBack, cardRim);
-
-      const heights = [0.1, 0.16, 0.21];
-      heights.forEach((h, idx) => {
-        const barGeo = new RoundedBoxGeometry(0.062, 1, 0.044, 3, 0.015);
-        barGeo.translate(0, 0.5, 0);
-        const bar = new THREE.Mesh(barGeo, palette.emissiveCore);
-        bar.scale.y = h;
-        bar.position.set((idx - 1) * 0.095, -0.11, 0.03);
-        propRoot.add(bar);
-        chartBars.push(bar);
-      });
-      break;
-    }
-
-    case 'holoCoinRing': {
-      // Medallón/moneda coleccionable sólida dorada/metálica con gema central en relieve (sin aro vacío)
-      const coinGroup = new THREE.Group();
-      const coinBody = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.17, 0.17, 0.042, 32),
-        palette.satinMetal
-      );
-      coinBody.rotation.x = Math.PI / 2;
-
-      const coinRim = new THREE.Mesh(
-        new THREE.TorusGeometry(0.17, 0.024, 14, 36),
-        palette.accentMetal
-      );
-
-      const emblemGem = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.078, 0),
-        palette.emissiveCore
-      );
-      emblemGem.scale.set(0.85, 1.18, 0.55);
-
-      coinGroup.add(coinBody, coinRim, emblemGem);
-      spinningCoin = coinGroup;
-      propRoot.add(coinGroup);
-      break;
-    }
-
-    case 'orbitalDataPod': {
-      const pod = new THREE.Group();
-      const crystal = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.12, 0),
-        palette.emissiveCore
-      );
-      const gyroRing = new THREE.Mesh(
-        new THREE.TorusGeometry(0.17, 0.018, 12, 30),
-        palette.satinMetal
-      );
-      gyroRing.rotation.x = 0.85;
-      pod.add(crystal, gyroRing);
-      spinningCoin = pod;
-      propRoot.add(pod);
-      break;
-    }
-
-    case 'sparkStarTrail': {
-      const starGeo = createFourPointStarGeo(0.18, 0.062, 0.044);
-      const starMesh = new THREE.Mesh(starGeo, palette.emissiveCore);
-      spinningCoin = starMesh;
-      propRoot.add(starMesh);
-
-      const dotGeo = new THREE.SphereGeometry(0.028, 10, 10);
-      for (let i = 0; i < 3; i += 1) {
-        const dot = new THREE.Mesh(dotGeo, palette.emissiveCore);
-        dot.position.set(-0.13 - i * 0.085, (i % 2 === 0 ? 1 : -1) * 0.05, -0.04 * i);
-        dot.scale.setScalar(1 - i * 0.2);
-        propRoot.add(dot);
-        trailParticles.push(dot);
-      }
-      break;
-    }
-
-    case 'scannerProbe': {
-      propRoot.position.set(-x * 0.96, y + 0.08, z);
-      propRoot.rotation.set(0.08, 0.28, 0);
-      const probe = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.SphereGeometry(0.105, 20, 16),
-        palette.secondaryVinyl
-      );
-      const lensRing = new THREE.Mesh(
-        new THREE.TorusGeometry(0.072, 0.016, 12, 24),
-        palette.accentMetal
-      );
-      lensRing.position.z = 0.082;
-      const eye = new THREE.Mesh(
-        new THREE.SphereGeometry(0.052, 12, 12),
-        palette.emissiveCore
-      );
-      eye.position.z = 0.082;
-      probe.add(body, lensRing, eye);
-      spinningCoin = probe;
-      propRoot.add(probe);
-      break;
-    }
-
-    case 'sortedMicroCubes':
-    default: {
-      const cubeColors = ['#38BDF8', '#FBBF24', '#34D399'];
-      const cubeGeo = new RoundedBoxGeometry(0.135, 0.135, 0.135, 4, 0.032);
-
-      cubeColors.forEach((hex, idx) => {
-        const mat = createVinylMaterial(hex, { roughness: 0.44, clearcoat: 0.16 });
-        const cube = new THREE.Mesh(cubeGeo, mat);
-        cube.position.set(0, (idx - 1) * 0.2, -idx * 0.04);
-        propRoot.add(cube);
-        sortedCubes.push(cube);
-      });
-      break;
-    }
-  }
-
-  return {
-    orbitPivot,
-    propRoot,
-    chartBars,
-    spinningCoin,
-    trailParticles,
-    sortedCubes,
-  };
-}
-
-// ============================================================================
-// 5. SOMBRA RADIAL SUAVE OPCIONAL (CERO DISCO DE CRISTAL, CERO ARO)
+// 4. SOMBRA RADIAL SUAVE OPCIONAL (CERO DISCO DE CRISTAL, CERO ARO)
 // ============================================================================
 export function buildContactShadow(baseOpacity = 0.2): BuiltContactShadowParts {
   const group = new THREE.Group();

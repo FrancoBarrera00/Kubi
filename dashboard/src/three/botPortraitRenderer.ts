@@ -98,7 +98,7 @@ export function buildPortraitSignature(
 ): { key: string; recipe: BotToyRecipe } {
   const recipe = resolveBotRecipe(slug || 'bot', colorHex, overrides);
   const key = [
-    'v3',
+    'v4',
     recipe.bodyType,
     recipe.faceStyle,
     recipe.headAccessory,
@@ -144,7 +144,7 @@ export function renderBotPortraitDataUrl(
     accentMetalColor: recipe.accentMetalColor,
     glassTint: recipe.glassTint,
     emissiveColor: recipe.emissiveColor,
-    isPorcelain: recipe.bodyType === 'androidChubby',
+    isPorcelain: recipe.bodyType === 'kuboAstro' && recipe.isPreset,
   });
 
   const rig = new THREE.Group();

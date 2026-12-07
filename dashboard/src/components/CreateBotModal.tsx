@@ -7,6 +7,11 @@ import type {
   ToyHeadAccessory,
 } from '../types';
 import { getReadableAccentColor, type ThemeMode } from '../utils/colorContrast';
+import {
+  normalizeBodyType,
+  normalizeFaceStyle,
+  normalizeHeadAccessory,
+} from '../three/botRecipes';
 import { HeaderBotStage3D } from './HeaderBotStage3D';
 
 interface CreateBotModalProps {
@@ -33,15 +38,12 @@ const VIBRANT_COLORS = [
 const BODY_OPTIONS: Array<{ value: '' | ToyBodyType; label: string }> = [
   { value: '', label: 'Automático (silueta única)' },
   { value: 'organicCube', label: 'Cubo Orgánico' },
-  { value: 'owlCapsule', label: 'Búho-Cápsula' },
-  { value: 'androidChubby', label: 'Androide Porcelana' },
-  { value: 'flameDrop', label: 'Gota Creativa' },
-  { value: 'hoodedSphere', label: 'Esfera Encapuchada' },
-  { value: 'bentoFolder', label: 'Cajita Bento' },
-  { value: 'softCloud', label: 'Nube Suave' },
-  { value: 'cuteGhost', label: 'Fantasmita' },
-  { value: 'roundedDiamond', label: 'Diamante Redondeado' },
   { value: 'retroRobot', label: 'Robot Retro' },
+  { value: 'bentoFolder', label: 'Cajita Bento' },
+  { value: 'owlCapsule', label: 'Búho-Cápsula' },
+  { value: 'miniCrt', label: 'Mini Monitor CRT' },
+  { value: 'kuboAstro', label: 'Kubo Astro' },
+  { value: 'kuboBoom', label: 'Kubo Boom' },
 ];
 
 const FACE_OPTIONS: Array<{ value: '' | ToyFaceStyle; label: string }> = [
@@ -53,18 +55,18 @@ const FACE_OPTIONS: Array<{ value: '' | ToyFaceStyle; label: string }> = [
   { value: 'chillRelaxed', label: 'Chill / Relajados' },
   { value: 'scannerMonocle', label: 'Monóculo Escáner' },
   { value: 'happyArcs', label: 'Felices ^ ^' },
-  { value: 'architectSpecs', label: 'Anteojos Arquitecto' },
   { value: 'curiousBento', label: 'Curiosos Prolijos' },
 ];
 
 const ACCESSORY_OPTIONS: Array<{ value: '' | ToyHeadAccessory; label: string }> = [
   { value: '', label: 'Automático (accesorio único)' },
-  { value: 'techVisorBadge', label: 'Visera Técnica + Insignia' },
-  { value: 'compassAntenna', label: 'Antena Brújula' },
-  { value: 'chestCoreHalo', label: 'Halo Orbital + Núcleo' },
-  { value: 'studioHeadphones', label: 'Auriculares de Estudio' },
-  { value: 'twinAtomRings', label: 'Anillos Orbitales' },
-  { value: 'articulatedTab', label: 'Pestaña Articulada' },
+  { value: 'none', label: 'Ninguno (Limpio)' },
+  { value: 'streetCap', label: 'Gorra Street' },
+  { value: 'chunkyHeadphones', label: 'Auriculares Chunky' },
+  { value: 'miniCrown', label: 'Coronita Mini' },
+  { value: 'beanieHat', label: 'Gorrito Beanie' },
+  { value: 'retroAntenna', label: 'Antenita Retro' },
+  { value: 'leafSprout', label: 'Brote / Hojita' },
 ];
 
 function summarizeShortRole(rawRole: string): string {
@@ -89,10 +91,14 @@ export function CreateBotModal({
     initial ? initial.personality ?? '' : 'Cercana, curiosa y directa en español rioplatense claro'
   );
   const [color, setColor] = useState((initial?.status.color ?? '#06B6D4').toUpperCase());
-  const [bodyType, setBodyType] = useState<'' | ToyBodyType>(initial?.status.bodyType ?? '');
-  const [faceStyle, setFaceStyle] = useState<'' | ToyFaceStyle>(initial?.status.faceStyle ?? '');
+  const [bodyType, setBodyType] = useState<'' | ToyBodyType>(
+    normalizeBodyType(initial?.status.bodyType) ?? ''
+  );
+  const [faceStyle, setFaceStyle] = useState<'' | ToyFaceStyle>(
+    normalizeFaceStyle(initial?.status.faceStyle) ?? ''
+  );
   const [headAccessory, setHeadAccessory] = useState<'' | ToyHeadAccessory>(
-    initial?.status.headAccessory ?? ''
+    normalizeHeadAccessory(initial?.status.headAccessory) ?? ''
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -107,21 +113,43 @@ export function CreateBotModal({
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      if (colorRafRef.current) {
-        window.cancelAnimationFrame(colorRafRef.current);
-      }
     };
   }, [onClose]);
 
-  const handleColorInputChange = (nextHex: string) => {
-    pendingColorRef.current = nextHex.toUpperCase();
+  useEffect(() => {
+    return () => {
+      if (colorRafRef.current) {
+        window.cancelAnimationFrame(colorRafRef.current);
+        colorRafRef.current = 0;
+      }
+      pendingColorRef.current = null;
+    };
+  }, []);
+
+  const handleColorInputLive = (nextHex: string) => {
+    const normalizedHex = nextHex.toUpperCase();
+    if (!/^#[0-9A-F]{6}$/.test(normalizedHex)) return;
+    pendingColorRef.current = normalizedHex;
     if (colorRafRef.current) return;
     colorRafRef.current = window.requestAnimationFrame(() => {
       colorRafRef.current = 0;
-      if (pendingColorRef.current) {
-        setColor(pendingColorRef.current);
+      const latest = pendingColorRef.current;
+      pendingColorRef.current = null;
+      if (latest) {
+        setColor(latest);
       }
     });
+  };
+
+  const commitColorImmediate = (nextHex: string) => {
+    const normalizedHex = nextHex.toUpperCase();
+    if (!/^#[0-9A-F]{6}$/.test(normalizedHex)) return;
+    if (colorRafRef.current) {
+      window.cancelAnimationFrame(colorRafRef.current);
+      colorRafRef.current = 0;
+    }
+    pendingColorRef.current = null;
+    setColor(normalizedHex);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -201,12 +229,11 @@ export function CreateBotModal({
           bodyType: bodyType || undefined,
           faceStyle: faceStyle || undefined,
           headAccessory: headAccessory || undefined,
-          floatingProp: initial?.status.floatingProp,
           updatedAt: null,
         },
       },
     ];
-  }, [initial?.slug, initial?.status.floatingProp, name, role, color, bodyType, faceStyle, headAccessory]);
+  }, [initial?.slug, name, role, color, bodyType, faceStyle, headAccessory]);
 
   const submitAccent = useMemo(() => getReadableAccentColor(color, theme), [color, theme]);
   const shortRole = useMemo(() => summarizeShortRole(role), [role]);
@@ -347,7 +374,7 @@ export function CreateBotModal({
                             color.toUpperCase() === swatch.hex ? 'selected' : ''
                           }`}
                           style={{ background: swatch.hex }}
-                          onClick={() => setColor(swatch.hex)}
+                          onClick={() => commitColorImmediate(swatch.hex)}
                           title={swatch.name}
                           aria-label={swatch.name}
                         />
@@ -356,7 +383,8 @@ export function CreateBotModal({
                         <input
                           type="color"
                           value={color}
-                          onChange={(e) => handleColorInputChange(e.target.value)}
+                          onInput={(e) => handleColorInputLive(e.currentTarget.value)}
+                          onChange={(e) => commitColorImmediate(e.target.value)}
                         />
                         <span>{color}</span>
                       </label>

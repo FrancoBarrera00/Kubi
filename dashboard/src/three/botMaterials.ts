@@ -275,7 +275,8 @@ export function createPaletteForRecipe(config: {
 export function syncPaletteDynamicColor(
   palette: BotMaterialPalette,
   nextPrimaryHex: string,
-  isPorcelain = false
+  isPorcelain = false,
+  nextSecondaryHex?: string
 ): void {
   applyVinylColor(palette.primaryVinyl, nextPrimaryHex, {
     roughness: isPorcelain ? 0.38 : 0.46,
@@ -287,6 +288,14 @@ export function syncPaletteDynamicColor(
     clearcoat: 0.1,
     sheen: 0.35,
   });
+  if (nextSecondaryHex) {
+    applyVinylColor(palette.secondaryVinyl, nextSecondaryHex, {
+      roughness: 0.5,
+      clearcoat: 0.1,
+      sheen: 0.34,
+      sheenBoost: 0.45,
+    });
+  }
 }
 
 export function disposeMaterialPalette(palette: BotMaterialPalette): void {

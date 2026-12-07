@@ -9,7 +9,6 @@ import {
 import {
   buildCelebrationParticles,
   buildContactShadow,
-  buildFloatingProp,
   buildToyAccessory,
   buildToyBody,
   buildToyFace,
@@ -17,7 +16,6 @@ import {
   type BuiltBodyParts,
   type BuiltContactShadowParts,
   type BuiltFaceParts,
-  type BuiltPropParts,
 } from './botParts';
 import { hashBotSlug, resolveBotRecipe, type BotToyRecipe } from './botRecipes';
 
@@ -51,7 +49,6 @@ export class BotCharacter3D {
   private readonly bodyParts: BuiltBodyParts;
   private readonly faceParts: BuiltFaceParts;
   private readonly accessoryParts: BuiltAccessoryParts;
-  private readonly propParts: BuiltPropParts;
   private readonly shadowParts: BuiltContactShadowParts | null;
   private readonly shadowBaseOpacity: number;
   private readonly celebrationGroup: THREE.Group;
@@ -66,7 +63,6 @@ export class BotCharacter3D {
   private waveReactionTimer = 0;
   private hoverJumpTimer = 0;
   private wasHovered = false;
-  private propOrbitAngle: number;
   private baseEmissiveColor: THREE.Color;
 
   constructor(
@@ -80,14 +76,12 @@ export class BotCharacter3D {
       bodyType: info.status.bodyType,
       faceStyle: info.status.faceStyle,
       headAccessory: info.status.headAccessory,
-      floatingProp: info.status.floatingProp,
     });
     this.lastSyncedColorHex = (info.status.color || '').toUpperCase();
     this.baseEmissiveColor = new THREE.Color(this.recipe.emissiveColor);
 
     const hash = hashBotSlug(info.slug);
     this.phaseOffset = (hash % 628) / 100;
-    this.propOrbitAngle = ((hash >>> 4) % 628) / 100;
     this.blinkTimer = 1.6 + (hash % 30) / 10;
     this.prevState = info.status.state;
     if (info.status.state === 'done') {
@@ -102,7 +96,7 @@ export class BotCharacter3D {
       accentMetalColor: this.recipe.accentMetalColor,
       glassTint: this.recipe.glassTint,
       emissiveColor: this.recipe.emissiveColor,
-      isPorcelain: this.recipe.bodyType === 'androidChubby',
+      isPorcelain: this.recipe.bodyType === 'kuboAstro' && this.recipe.isPreset,
     });
 
     this.root = new THREE.Group();
@@ -144,21 +138,13 @@ export class BotCharacter3D {
     );
     this.characterRig.add(this.accessoryParts.group);
 
-    // 3. Prop flotante lateral cercano y armónico
-    this.propParts = buildFloatingProp(
-      this.recipe.floatingProp,
-      this.palette,
-      this.bodyParts.anchors
-    );
-    this.root.add(this.propParts.orbitPivot);
-
-    // 4. Partículas de celebración al terminar o festejar
+    // 3. Partículas de celebración al terminar o festejar
     this.celebrationGroup = new THREE.Group();
     this.celebrationParticles = buildCelebrationParticles(this.recipe);
     this.celebrationParticles.forEach((p) => this.celebrationGroup.add(p));
     this.root.add(this.celebrationGroup);
 
-    // 5. Esfera invisible para selección por clic / hover (compartida, no se dispone acá)
+    // 4. Esfera invisible para selección por clic / hover (compartida, no se dispone acá)
     const hitMat = new THREE.MeshBasicMaterial({ visible: false });
     this.hitMesh = new THREE.Mesh(sharedHitGeo, hitMat);
     this.hitMesh.position.y = 0.05;
@@ -183,12 +169,12 @@ export class BotCharacter3D {
         bodyType: nextInfo.status.bodyType,
         faceStyle: nextInfo.status.faceStyle,
         headAccessory: nextInfo.status.headAccessory,
-        floatingProp: nextInfo.status.floatingProp,
       });
       syncPaletteDynamicColor(
         this.palette,
         updatedRecipe.primaryColor,
-        this.recipe.bodyType === 'androidChubby'
+        this.recipe.bodyType === 'kuboAstro' && this.recipe.isPreset,
+        updatedRecipe.secondaryColor
       );
     }
   }
@@ -332,12 +318,6 @@ export class BotCharacter3D {
       THREE.MathUtils.lerp(this.characterRig.scale.y, squashY * scaleBoost, dt * 11),
       THREE.MathUtils.lerp(this.characterRig.scale.z, squashXZ * scaleBoost, dt * 11)
     );
-
-    // Oscilación orgánica sutil del faldón en Fantasmita al flotar
-    if (this.bodyParts.ghostSkirtMesh) {
-      this.bodyParts.ghostSkirtMesh.rotation.y =
-        Math.sin(elapsed * 2.5 + this.phaseOffset) * 0.055;
-    }
 
     // --- 2. Seguimiento suave del puntero ---
     let targetYaw = 0;
@@ -518,77 +498,22 @@ export class BotCharacter3D {
       rightArmPivot.rotation.x = THREE.MathUtils.lerp(rightArmPivot.rotation.x, targetRightX, dt * 14);
     }
 
-    if (this.accessoryParts.orbitRingA && this.accessoryParts.orbitRingB) {
-      const ringSpeed = isDancing ? 3.4 : isActive ? 2.6 : 0.65;
-      this.accessoryParts.orbitRingA.rotation.z += dt * ringSpeed;
-      this.accessoryParts.orbitRingB.rotation.z -= dt * ringSpeed * 0.82;
-    }
-
-    if (this.accessoryParts.hingedLid) {
-      const targetOpen =
-        waveProgress > 0
-          ? -0.42 * Math.sin(waveProgress * Math.PI)
-          : isDancing
-            ? -0.2 - Math.abs(Math.sin(elapsed * 6.8 + this.phaseOffset)) * 0.22
-            : isActive
-              ? -0.32 - Math.abs(Math.sin(elapsed * 5.0)) * 0.12
-              : -0.02;
-      this.accessoryParts.hingedLid.rotation.x = THREE.MathUtils.lerp(
-        this.accessoryParts.hingedLid.rotation.x,
-        targetOpen,
+    // Balanceo orgánico sutil para Antenita Retro y Brote / Hojita
+    if (this.accessoryParts.swayTarget) {
+      const swaySpeed = isDancing ? 6.8 : isActive ? 5.2 : 2.3;
+      const swayAmp = isDancing ? 0.22 : isActive ? 0.14 : 0.065;
+      const targetSwayZ = Math.sin(elapsed * swaySpeed + this.phaseOffset) * swayAmp;
+      const targetSwayX = Math.cos(elapsed * swaySpeed * 0.7 + this.phaseOffset) * swayAmp * 0.5;
+      this.accessoryParts.swayTarget.rotation.z = THREE.MathUtils.lerp(
+        this.accessoryParts.swayTarget.rotation.z,
+        targetSwayZ,
         dt * 10
       );
-    }
-
-    if (this.accessoryParts.floatingHalo) {
-      this.accessoryParts.floatingHalo.rotation.z +=
-        dt * (isDancing ? 4.2 : isActive ? 3.0 : 0.78);
-    }
-
-    // Oscilación orbital armónica del prop lateral
-    const orbitSpeed = isDancing ? 2.2 : isActive ? 1.45 : 0.34;
-    this.propOrbitAngle += dt * orbitSpeed;
-    const swayYaw = Math.sin(this.propOrbitAngle) * (isDancing ? 0.45 : isActive ? 0.34 : 0.16);
-    this.propParts.orbitPivot.rotation.y = swayYaw;
-    this.propParts.orbitPivot.position.y =
-      Math.sin(elapsed * (isDancing ? 6.8 : 2.5) + this.phaseOffset) * (isDancing ? 0.12 : 0.06) +
-      floatY * 0.45;
-
-    if (this.propParts.chartBars.length > 0) {
-      this.propParts.chartBars.forEach((bar, idx) => {
-        const baseH = 0.095 + idx * 0.058;
-        const animH = isActive
-          ? 0.08 + 0.16 * Math.abs(Math.sin(elapsed * 6.2 + idx * 1.15))
-          : baseH + 0.018 * Math.sin(elapsed * 2.2 + idx);
-        bar.scale.y = THREE.MathUtils.lerp(bar.scale.y, animH, dt * 12);
-      });
-    }
-
-    if (this.propParts.spinningCoin) {
-      const coinSpeed = isActive ? 6.2 : 1.25;
-      this.propParts.spinningCoin.rotation.y += dt * coinSpeed;
-      if (this.recipe.floatingProp === 'sparkStarTrail') {
-        this.propParts.spinningCoin.rotation.z += dt * (isActive ? 3.0 : 0.75);
-      }
-    }
-
-    if (this.propParts.trailParticles.length > 0) {
-      this.propParts.trailParticles.forEach((p, idx) => {
-        const pulse = isActive
-          ? 0.65 + 0.5 * Math.abs(Math.sin(elapsed * 7.5 - idx * 0.9))
-          : 0.48;
-        p.scale.setScalar((1 - idx * 0.2) * pulse);
-        p.position.y = Math.sin(elapsed * 5.2 + idx * 1.3) * (isActive ? 0.09 : 0.035);
-      });
-    }
-
-    if (this.propParts.sortedCubes.length > 0) {
-      this.propParts.sortedCubes.forEach((cube, idx) => {
-        cube.rotation.y += dt * (isActive ? 3.2 : 0.85);
-        cube.rotation.x = Math.sin(elapsed * 3.0 + idx) * 0.2;
-        const stepOffset = isActive ? Math.sin(elapsed * 6.0 + idx * 1.2) * 0.05 : 0;
-        cube.position.y = (idx - 1) * 0.2 + stepOffset;
-      });
+      this.accessoryParts.swayTarget.rotation.x = THREE.MathUtils.lerp(
+        this.accessoryParts.swayTarget.rotation.x,
+        targetSwayX,
+        dt * 10
+      );
     }
 
     // Pulso emisivo de detalles técnicos

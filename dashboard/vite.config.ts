@@ -23,56 +23,44 @@ const VALID_ACCESSORIES = new Set<string>(['none', 'glasses', 'cap', 'badge']);
 
 const TOY_BODY_TYPES = [
   'organicCube',
-  'owlCapsule',
-  'androidChubby',
-  'flameDrop',
-  'hoodedSphere',
-  'bentoFolder',
-  'softCloud',
-  'cuteGhost',
-  'roundedDiamond',
   'retroRobot',
+  'bentoFolder',
+  'owlCapsule',
+  'miniCrt',
+  'kuboAstro',
+  'kuboBoom',
 ] as const;
 const TOY_FACE_STYLES = [
-  'architectSpecs',
-  'owlAnalytical',
-  'ledVisor',
-  'sparkleBlush',
-  'scannerMonocle',
-  'curiousBento',
   'minimalDots',
+  'sparkleBlush',
+  'ledVisor',
+  'owlAnalytical',
   'chillRelaxed',
+  'scannerMonocle',
   'happyArcs',
+  'curiousBento',
 ] as const;
 const TOY_HEAD_ACCESSORIES = [
-  'techVisorBadge',
-  'compassAntenna',
-  'chestCoreHalo',
-  'studioHeadphones',
-  'twinAtomRings',
-  'articulatedTab',
-] as const;
-const TOY_FLOATING_PROPS = [
-  'holoBarChart',
-  'holoCoinRing',
-  'orbitalDataPod',
-  'sparkStarTrail',
-  'scannerProbe',
-  'sortedMicroCubes',
+  'none',
+  'streetCap',
+  'chunkyHeadphones',
+  'miniCrown',
+  'beanieHat',
+  'retroAntenna',
+  'leafSprout',
 ] as const;
 
 const VALID_TOY_BODIES = new Set<string>(TOY_BODY_TYPES);
 const VALID_TOY_FACES = new Set<string>(TOY_FACE_STYLES);
 const VALID_TOY_ACCESSORIES = new Set<string>(TOY_HEAD_ACCESSORIES);
-const VALID_TOY_PROPS = new Set<string>(TOY_FLOATING_PROPS);
 
 const PRESET_SIGNATURES = new Set<string>([
-  'organicCube|architectSpecs|techVisorBadge|holoBarChart',
-  'owlCapsule|owlAnalytical|compassAntenna|holoCoinRing',
-  'androidChubby|ledVisor|chestCoreHalo|orbitalDataPod',
-  'flameDrop|sparkleBlush|studioHeadphones|sparkStarTrail',
-  'hoodedSphere|scannerMonocle|twinAtomRings|scannerProbe',
-  'bentoFolder|curiousBento|articulatedTab|sortedMicroCubes',
+  'organicCube|curiousBento|streetCap',
+  'owlCapsule|owlAnalytical|miniCrown',
+  'kuboAstro|ledVisor|retroAntenna',
+  'kuboBoom|sparkleBlush|chunkyHeadphones',
+  'miniCrt|scannerMonocle|beanieHat',
+  'bentoFolder|curiousBento|leafSprout',
 ]);
 
 function slugifyName(name: string): string {
@@ -93,17 +81,16 @@ async function pickUniqueToyVisual(
     bodyType?: string;
     faceStyle?: string;
     headAccessory?: string;
-    floatingProp?: string;
   }
 ) {
   const usedSignatures = new Set<string>(PRESET_SIGNATURES);
   const usedBodyAcc = new Set<string>([
-    'organicCube|techVisorBadge',
-    'owlCapsule|compassAntenna',
-    'androidChubby|chestCoreHalo',
-    'flameDrop|studioHeadphones',
-    'hoodedSphere|twinAtomRings',
-    'bentoFolder|articulatedTab',
+    'organicCube|streetCap',
+    'owlCapsule|miniCrown',
+    'kuboAstro|retroAntenna',
+    'kuboBoom|chunkyHeadphones',
+    'miniCrt|beanieHat',
+    'bentoFolder|leafSprout',
   ]);
 
   try {
@@ -117,11 +104,10 @@ async function pickUniqueToyVisual(
         if (
           typeof raw.bodyType === 'string' &&
           typeof raw.faceStyle === 'string' &&
-          typeof raw.headAccessory === 'string' &&
-          typeof raw.floatingProp === 'string'
+          typeof raw.headAccessory === 'string'
         ) {
           usedSignatures.add(
-            `${raw.bodyType}|${raw.faceStyle}|${raw.headAccessory}|${raw.floatingProp}`
+            `${raw.bodyType}|${raw.faceStyle}|${raw.headAccessory}`
           );
           usedBodyAcc.add(`${raw.bodyType}|${raw.headAccessory}`);
         }
@@ -145,10 +131,6 @@ async function pickUniqueToyVisual(
     requested?.headAccessory && VALID_TOY_ACCESSORIES.has(requested.headAccessory)
       ? requested.headAccessory
       : undefined;
-  const fixedProp =
-    requested?.floatingProp && VALID_TOY_PROPS.has(requested.floatingProp)
-      ? requested.floatingProp
-      : undefined;
 
   const baseHash = hashSlug(slug);
 
@@ -159,13 +141,11 @@ async function pickUniqueToyVisual(
     const faceStyle = fixedFace ?? TOY_FACE_STYLES[((h >>> 3) + attempt + 1) % TOY_FACE_STYLES.length];
     const headAccessory =
       fixedAcc ?? TOY_HEAD_ACCESSORIES[((h >>> 6) + attempt + 2) % TOY_HEAD_ACCESSORIES.length];
-    const floatingProp =
-      fixedProp ?? TOY_FLOATING_PROPS[((h >>> 9) + attempt + 3) % TOY_FLOATING_PROPS.length];
 
-    const sig = `${bodyType}|${faceStyle}|${headAccessory}|${floatingProp}`;
+    const sig = `${bodyType}|${faceStyle}|${headAccessory}`;
     const bodyAccKey = `${bodyType}|${headAccessory}`;
     if (!usedSignatures.has(sig) && (attempt > 24 || !usedBodyAcc.has(bodyAccKey))) {
-      return { bodyType, faceStyle, headAccessory, floatingProp };
+      return { bodyType, faceStyle, headAccessory };
     }
   }
 
@@ -174,7 +154,6 @@ async function pickUniqueToyVisual(
     faceStyle: fixedFace ?? TOY_FACE_STYLES[(baseHash + 1) % TOY_FACE_STYLES.length],
     headAccessory:
       fixedAcc ?? TOY_HEAD_ACCESSORIES[(baseHash + 2) % TOY_HEAD_ACCESSORIES.length],
-    floatingProp: fixedProp ?? TOY_FLOATING_PROPS[(baseHash + 3) % TOY_FLOATING_PROPS.length],
   };
 }
 
@@ -444,22 +423,22 @@ async function readBotsAndFiles(repoRoot: string, botsDir: string) {
           ? rawStatus.accessory
           : pickAccessory(slug);
       const bodyType =
-        typeof rawStatus.bodyType === 'string' && VALID_TOY_BODIES.has(rawStatus.bodyType)
-          ? rawStatus.bodyType
+        typeof rawStatus.bodyType === 'string' && rawStatus.bodyType.trim()
+          ? VALID_TOY_BODIES.has(rawStatus.bodyType)
+            ? rawStatus.bodyType
+            : 'organicCube'
           : undefined;
       const faceStyle =
-        typeof rawStatus.faceStyle === 'string' && VALID_TOY_FACES.has(rawStatus.faceStyle)
-          ? rawStatus.faceStyle
+        typeof rawStatus.faceStyle === 'string' && rawStatus.faceStyle.trim()
+          ? VALID_TOY_FACES.has(rawStatus.faceStyle)
+            ? rawStatus.faceStyle
+            : 'curiousBento'
           : undefined;
       const headAccessory =
-        typeof rawStatus.headAccessory === 'string' &&
-        VALID_TOY_ACCESSORIES.has(rawStatus.headAccessory)
-          ? rawStatus.headAccessory
-          : undefined;
-      const floatingProp =
-        typeof rawStatus.floatingProp === 'string' &&
-        VALID_TOY_PROPS.has(rawStatus.floatingProp)
-          ? rawStatus.floatingProp
+        typeof rawStatus.headAccessory === 'string' && rawStatus.headAccessory.trim()
+          ? VALID_TOY_ACCESSORIES.has(rawStatus.headAccessory)
+            ? rawStatus.headAccessory
+            : 'none'
           : undefined;
       const updatedAt =
         typeof rawStatus.updatedAt === 'string' ? rawStatus.updatedAt : null;
@@ -546,7 +525,6 @@ async function readBotsAndFiles(repoRoot: string, botsDir: string) {
           ...(bodyType ? { bodyType } : {}),
           ...(faceStyle ? { faceStyle } : {}),
           ...(headAccessory ? { headAccessory } : {}),
-          ...(floatingProp ? { floatingProp } : {}),
           updatedAt,
         },
       };
@@ -655,7 +633,6 @@ function botsLiveApiPlugin(): Plugin {
           bodyType: typeof body.bodyType === 'string' ? body.bodyType : undefined,
           faceStyle: typeof body.faceStyle === 'string' ? body.faceStyle : undefined,
           headAccessory: typeof body.headAccessory === 'string' ? body.headAccessory : undefined,
-          floatingProp: typeof body.floatingProp === 'string' ? body.floatingProp : undefined,
         });
 
         await fs.mkdir(path.join(botPath, 'workspace'), { recursive: true });
@@ -715,7 +692,6 @@ function botsLiveApiPlugin(): Plugin {
           bodyType: visual.bodyType,
           faceStyle: visual.faceStyle,
           headAccessory: visual.headAccessory,
-          floatingProp: visual.floatingProp,
           updatedAt: new Date().toISOString(),
         };
 
@@ -817,7 +793,6 @@ function botsLiveApiPlugin(): Plugin {
           ['bodyType', VALID_TOY_BODIES],
           ['faceStyle', VALID_TOY_FACES],
           ['headAccessory', VALID_TOY_ACCESSORIES],
-          ['floatingProp', VALID_TOY_PROPS],
         ];
         for (const [field, valid] of visualFields) {
           const v = body[field];

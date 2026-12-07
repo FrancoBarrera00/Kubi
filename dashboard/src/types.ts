@@ -12,42 +12,31 @@ export type BotAccessory = 'none' | 'glasses' | 'cap' | 'badge';
 
 export type ToyBodyType =
   | 'organicCube'
-  | 'owlCapsule'
-  | 'androidChubby'
-  | 'flameDrop'
-  | 'hoodedSphere'
+  | 'retroRobot'
   | 'bentoFolder'
-  | 'softCloud'
-  | 'cuteGhost'
-  | 'roundedDiamond'
-  | 'retroRobot';
+  | 'owlCapsule'
+  | 'miniCrt'
+  | 'kuboAstro'
+  | 'kuboBoom';
 
 export type ToyFaceStyle =
-  | 'architectSpecs'
-  | 'owlAnalytical'
-  | 'ledVisor'
-  | 'sparkleBlush'
-  | 'scannerMonocle'
-  | 'curiousBento'
   | 'minimalDots'
+  | 'sparkleBlush'
+  | 'ledVisor'
+  | 'owlAnalytical'
   | 'chillRelaxed'
-  | 'happyArcs';
+  | 'scannerMonocle'
+  | 'happyArcs'
+  | 'curiousBento';
 
 export type ToyHeadAccessory =
-  | 'techVisorBadge'
-  | 'compassAntenna'
-  | 'chestCoreHalo'
-  | 'studioHeadphones'
-  | 'twinAtomRings'
-  | 'articulatedTab';
-
-export type ToyFloatingProp =
-  | 'holoBarChart'
-  | 'holoCoinRing'
-  | 'orbitalDataPod'
-  | 'sparkStarTrail'
-  | 'scannerProbe'
-  | 'sortedMicroCubes';
+  | 'none'
+  | 'streetCap'
+  | 'chunkyHeadphones'
+  | 'miniCrown'
+  | 'beanieHat'
+  | 'retroAntenna'
+  | 'leafSprout';
 
 export interface BotStatus {
   state: BotState;
@@ -59,7 +48,6 @@ export interface BotStatus {
   bodyType?: ToyBodyType;
   faceStyle?: ToyFaceStyle;
   headAccessory?: ToyHeadAccessory;
-  floatingProp?: ToyFloatingProp;
   updatedAt: string | null;
 }
 

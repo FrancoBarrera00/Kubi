@@ -67,7 +67,6 @@ function characterSignature(bot: BotInfo, showShadow: boolean): string {
     bot.status.bodyType ?? '',
     bot.status.faceStyle ?? '',
     bot.status.headAccessory ?? '',
-    bot.status.floatingProp ?? '',
     showShadow ? 'sh1' : 'sh0',
   ].join('|');
 }
