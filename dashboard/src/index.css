@@ -8979,3 +8979,455 @@ body,
 [data-theme="light"] .vitrina-quick-btn.primary:hover {
   background: rgba(2, 132, 199, 0.18);
 }
+
+
+/* ==========================================================================
+   Micrófono Profesional (Modo Manual + Modo Automático) y Animaciones 3D
+   ========================================================================== */
+
+.kubo-voice-error {
+  max-width: 820px;
+  margin: 0 auto 8px;
+  padding: 7px 12px;
+  border-radius: 11px;
+  background: rgba(244, 63, 94, 0.12);
+  border: 1px solid rgba(244, 63, 94, 0.3);
+  color: #fecdd3;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kubo-voice-error > span {
+  flex: 1;
+}
+
+.kubo-voice-error-close {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.78;
+}
+
+.kubo-voice-error-close:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.fb-composer-box.is-voice-recording {
+  border-color: var(--bot-accent-border, rgba(56, 189, 248, 0.62));
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.45),
+    0 0 0 3px var(--bot-accent-soft, rgba(56, 189, 248, 0.16));
+}
+
+.kubo-voice-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.kubo-voice-auto-btn {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: #8b95a7;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+
+.kubo-voice-auto-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07);
+  color: #e2e8f0;
+}
+
+.kubo-voice-auto-btn.is-active {
+  background: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.18);
+  border-color: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.55);
+  color: var(--bot-accent, #38bdf8);
+  box-shadow: 0 0 12px rgba(var(--bot-accent-rgb, 56, 189, 248), 0.18);
+}
+
+.kubo-voice-auto-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.kubo-voice-mic-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.14s ease;
+}
+
+.kubo-voice-mic-btn:hover:not(:disabled) {
+  background: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.16);
+  border-color: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.48);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.kubo-voice-mic-btn.is-auto {
+  border-color: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.36);
+  color: var(--bot-accent, #38bdf8);
+}
+
+.kubo-voice-mic-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.kubo-voice-live-bar {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 2px;
+}
+
+.kubo-voice-live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--bot-accent, #38bdf8);
+  box-shadow: 0 0 0 0 rgba(var(--bot-accent-rgb, 56, 189, 248), 0.7);
+  animation: kuboVoicePulse 1.35s ease-out infinite;
+  flex-shrink: 0;
+}
+
+@keyframes kuboVoicePulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(var(--bot-accent-rgb, 56, 189, 248), 0.65);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(var(--bot-accent-rgb, 56, 189, 248), 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(var(--bot-accent-rgb, 56, 189, 248), 0);
+  }
+}
+
+.kubo-voice-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.kubo-voice-wave-bar {
+  width: 3px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--bot-accent, #38bdf8);
+  transform-origin: center;
+  transition: transform 0.08s linear;
+}
+
+.kubo-voice-timer {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 650;
+  color: #f8fafc;
+  min-width: 36px;
+}
+
+.kubo-voice-mode-hint {
+  flex: 1;
+  font-size: 12.5px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kubo-voice-live-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.kubo-voice-cancel-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.kubo-voice-cancel-btn:hover {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.45);
+  color: #fecdd3;
+}
+
+.kubo-voice-stop-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  border: 1px solid var(--bot-surface-border, transparent);
+  background: var(--bot-accent, #38bdf8);
+  color: var(--bot-user-text, #071019);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+.kubo-voice-stop-btn:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+}
+
+.kubo-voice-transcribing-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.14);
+  border: 1px solid rgba(var(--bot-accent-rgb, 56, 189, 248), 0.35);
+  color: var(--bot-accent, #38bdf8);
+  font-size: 12px;
+  font-weight: 550;
+  flex-shrink: 0;
+}
+
+/* Botón discreto de animaciones en cabecera 3D (espejo del botón undock) */
+.kubo-header-anim-btn {
+  position: absolute;
+  top: 4px;
+  left: -24px;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(15, 23, 42, 0.78);
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.14s ease, background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  z-index: 6;
+}
+
+.kubo-header-stage-shell:hover .kubo-header-anim-btn,
+.kubo-header-anim-btn:hover,
+.kubo-header-anim-btn:focus-visible,
+.kubo-header-anim-btn.is-active {
+  opacity: 1;
+  transform: scale(1.06);
+  background: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.22);
+  border-color: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.52);
+  color: #ffffff;
+}
+
+.kubo-header-anim-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  z-index: 40;
+  white-space: nowrap;
+}
+
+.kubo-anim-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+.kubo-anim-pill:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.kubo-anim-pill.is-active {
+  background: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.24);
+  border-color: rgba(var(--bot-accent-rgb, 56, 189, 248), 0.58);
+  color: #ffffff;
+}
+
+/* Fila extra de movimientos en Compañero Libre */
+.kubo-companion-minibar.is-expanded {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.kubo-companion-extra-bar {
+  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+}
+
+/* Modo Claro: controles de voz y animaciones 3D */
+[data-theme="light"] .kubo-voice-error {
+  background: rgba(244, 63, 94, 0.08);
+  border-color: rgba(225, 29, 72, 0.26);
+  color: #be123c;
+}
+
+[data-theme="light"] .kubo-voice-error-close:hover {
+  background: rgba(15, 23, 42, 0.07);
+}
+
+[data-theme="light"] .kubo-voice-auto-btn {
+  border-color: rgba(15, 23, 42, 0.11);
+  background: rgba(15, 23, 42, 0.035);
+  color: #64748b;
+}
+
+[data-theme="light"] .kubo-voice-auto-btn:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.07);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-voice-auto-btn.is-active {
+  background: rgba(var(--bot-accent-rgb, 2, 132, 199), 0.13);
+  border-color: rgba(var(--bot-accent-rgb, 2, 132, 199), 0.45);
+  color: var(--bot-accent, #0284c7);
+}
+
+[data-theme="light"] .kubo-voice-mic-btn {
+  border-color: rgba(15, 23, 42, 0.11);
+  background: rgba(15, 23, 42, 0.04);
+  color: #475569;
+}
+
+[data-theme="light"] .kubo-voice-mic-btn:hover:not(:disabled) {
+  background: rgba(var(--bot-accent-rgb, 2, 132, 199), 0.12);
+  border-color: rgba(var(--bot-accent-rgb, 2, 132, 199), 0.45);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-voice-timer {
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-voice-mode-hint {
+  color: #64748b;
+}
+
+[data-theme="light"] .kubo-voice-cancel-btn {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: rgba(15, 23, 42, 0.04);
+  color: #475569;
+}
+
+[data-theme="light"] .kubo-voice-cancel-btn:hover {
+  background: rgba(244, 63, 94, 0.12);
+  border-color: rgba(225, 29, 72, 0.35);
+  color: #be123c;
+}
+
+[data-theme="light"] .kubo-header-anim-btn {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #475569;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="light"] .kubo-header-stage-shell:hover .kubo-header-anim-btn,
+[data-theme="light"] .kubo-header-anim-btn:hover,
+[data-theme="light"] .kubo-header-anim-btn.is-active {
+  background: #ffffff;
+  border-color: rgba(var(--bot-accent-rgb, 2, 132, 199), 0.55);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-header-anim-popover {
+  background: rgba(255, 255, 255, 0.95);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="light"] .kubo-anim-pill {
+  background: rgba(15, 23, 42, 0.045);
+  color: #334155;
+}
+
+[data-theme="light"] .kubo-anim-pill:hover {
+  background: rgba(15, 23, 42, 0.09);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-anim-pill.is-active {
+  background: rgba(var(--bot-accent-rgb, 2, 132, 199), 0.14);
+  border-color: rgba(var(--bot-accent-rgb, 2, 132, 199), 0.45);
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-companion-extra-bar {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
+}

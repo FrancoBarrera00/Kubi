@@ -24,6 +24,13 @@ import {
   EyeOff,
   Save,
   Sparkles,
+  Mic,
+  Square,
+  Zap,
+  Hand,
+  Music,
+  PartyPopper,
+  Moon,
 } from 'lucide-react';
 import {
   STATE_META,
@@ -41,6 +48,8 @@ import {
   hexToRgb,
   type ThemeMode,
 } from '../utils/colorContrast';
+import { useVoiceRecorder } from '../hooks/useVoiceRecorder';
+import type { KuboReactionKind } from '../three/BotCharacter3D';
 import { BotAvatar } from './BotAvatar';
 import { HeaderBotStage3D, type KuboReactionSignal } from './HeaderBotStage3D';
 import {
@@ -111,6 +120,12 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatVoiceDuration(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -503,13 +518,27 @@ export function ChatPanel({
   );
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [reactionSignal, setReactionSignal] = useState<KuboReactionSignal | null>(null);
+  const [headerDancing, setHeaderDancing] = useState(false);
+  const [manualRelax, setManualRelax] = useState(false);
+  const [idleRelax, setIdleRelax] = useState(false);
+  const [headerActionsOpen, setHeaderActionsOpen] = useState(false);
+  const [voiceAutoSend, setVoiceAutoSend] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('kubo_voice_auto_send') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const chatRootRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const clearWrapRef = useRef<HTMLDivElement | null>(null);
   const stickerWrapRef = useRef<HTMLDivElement | null>(null);
+  const headerActionsWrapRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const micHoldStartRef = useRef<number>(0);
+  const handleSendRef = useRef<(overrideText?: string) => Promise<void>>(async () => undefined);
   const dragDepthRef = useRef(0);
   const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -526,6 +555,7 @@ export function ChatPanel({
     const list = Array.from(incoming);
     if (list.length === 0) return;
     const errors: string[] = [];
+    let addedCount = 0;
     setPendingUploads((prev) => {
       const next = [...prev];
       for (const file of list) {
@@ -544,9 +574,15 @@ export function ChatPanel({
         }
         if (next.some((p) => p.file.name === file.name && p.file.size === file.size)) continue;
         next.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, file });
+        addedCount += 1;
       }
       return next;
     });
+    if (addedCount > 0) {
+      setManualRelax(false);
+      setIdleRelax(false);
+      setReactionSignal({ kind: 'surprise', nonce: Date.now() });
+    }
     setUploadError(errors.length > 0 ? Array.from(new Set(errors)).join(' · ') : null);
   };
 
@@ -597,9 +633,16 @@ export function ChatPanel({
 
   useEffect(() => {
     setStickerPickerOpen(false);
+    setHeaderActionsOpen(false);
+    setHeaderDancing(false);
+    setManualRelax(false);
+    setIdleRelax(false);
     setStickers(loadStickersForChat(stickerChatKey));
     setNotes(loadNotesForChat(stickerChatKey));
     setPerBotReactions({});
+    if (stickerChatKey) {
+      setReactionSignal({ kind: 'wave', nonce: Date.now() });
+    }
     if (mode === 'team') {
       const slugs = teamMemberSlugsKey ? teamMemberSlugsKey.split(',') : [];
       setTeamCompanions(loadTeamCompanionsState(effectiveTeamId, slugs));
@@ -607,6 +650,102 @@ export function ChatPanel({
       setCompanionState(loadCompanionState(stickerChatKey));
     }
   }, [stickerChatKey, mode, effectiveTeamId, teamMemberSlugsKey]);
+
+  const handleToggleVoiceAutoSend = useCallback(() => {
+    setVoiceAutoSend((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('kubo_voice_auto_send', next ? '1' : '0');
+      } catch {
+        // Ignorar
+      }
+      return next;
+    });
+  }, []);
+
+  const voiceContextHint = useMemo(() => {
+    if (mode === 'team') {
+      return `Equipo ${effectiveTeamName}: ${teamMembers.map((m) => m.name).join(', ')}`;
+    }
+    return bot ? `${bot.name} (${bot.role})` : 'Kubi';
+  }, [mode, effectiveTeamName, teamMembers, bot]);
+
+  const handleVoiceTranscript = useCallback((transcribedText: string, autoSendRequested: boolean) => {
+    const clean = transcribedText.trim();
+    if (!clean) return;
+    setManualRelax(false);
+    setIdleRelax(false);
+
+    if (autoSendRequested) {
+      void handleSendRef.current(clean);
+      return;
+    }
+
+    setInput((prev) => {
+      const base = prev.trimEnd();
+      return base ? `${base} ${clean}` : clean;
+    });
+    setReactionSignal({ kind: 'nod', nonce: Date.now() });
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    });
+  }, []);
+
+  const voice = useVoiceRecorder({
+    autoSend: voiceAutoSend,
+    contextHint: voiceContextHint,
+    disabled: sending || (mode === 'direct' && !bot),
+    onTranscript: handleVoiceTranscript,
+  });
+
+  // Inactividad prolongada (~45s sin actividad) -> siesta / relax automático hasta que el usuario vuelva
+  useEffect(() => {
+    if (sending || voice.isRecording || voice.isTranscribing) {
+      setIdleRelax(false);
+      return;
+    }
+    let timerId = window.setTimeout(() => setIdleRelax(true), 45_000);
+    const resetIdle = () => {
+      setIdleRelax((prev) => (prev ? false : prev));
+      window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => setIdleRelax(true), 45_000);
+    };
+    window.addEventListener('pointermove', resetIdle, { passive: true });
+    window.addEventListener('pointerdown', resetIdle, { passive: true });
+    window.addEventListener('keydown', resetIdle, { passive: true });
+    return () => {
+      window.clearTimeout(timerId);
+      window.removeEventListener('pointermove', resetIdle);
+      window.removeEventListener('pointerdown', resetIdle);
+      window.removeEventListener('keydown', resetIdle);
+    };
+  }, [sending, voice.isRecording, voice.isTranscribing, stickerChatKey]);
+
+  const effectiveRelax =
+    (manualRelax || idleRelax) && !voice.isRecording && !sending && !headerDancing;
+
+  // Soporte dual: mantener presionado (>= 320ms) detiene al soltar; toque rápido queda grabando
+  useEffect(() => {
+    if (!voice.isRecording) return;
+    const handlePointerRelease = () => {
+      const started = micHoldStartRef.current;
+      if (!started) return;
+      micHoldStartRef.current = 0;
+      if (performance.now() - started >= 320) {
+        voice.stopRecording();
+      }
+    };
+    window.addEventListener('pointerup', handlePointerRelease);
+    window.addEventListener('pointercancel', handlePointerRelease);
+    return () => {
+      window.removeEventListener('pointerup', handlePointerRelease);
+      window.removeEventListener('pointercancel', handlePointerRelease);
+    };
+  }, [voice.isRecording, voice.stopRecording]);
 
   const totalDecorCount = stickers.length + notes.length;
 
@@ -725,6 +864,7 @@ export function ChatPanel({
 
   const handleCelebrateCompanion = useCallback(
     (id: string) => {
+      setManualRelax(false);
       const sig: KuboReactionSignal = { kind: 'celebrate', nonce: Date.now() };
       if (mode === 'team') {
         setPerBotReactions((prev) => ({ ...prev, [id]: sig }));
@@ -734,6 +874,25 @@ export function ChatPanel({
     },
     [mode]
   );
+
+  const handleTriggerCompanionReaction = useCallback(
+    (id: string, kind: KuboReactionKind) => {
+      setManualRelax(false);
+      setIdleRelax(false);
+      const sig: KuboReactionSignal = { kind, nonce: Date.now() };
+      if (mode === 'team') {
+        setPerBotReactions((prev) => ({ ...prev, [id]: sig }));
+      } else {
+        setReactionSignal(sig);
+      }
+    },
+    [mode]
+  );
+
+  const handleToggleRelax = useCallback(() => {
+    setHeaderDancing(false);
+    setManualRelax((prev) => !prev);
+  }, []);
 
   const getDecorViewport = useCallback(() => {
     const root = chatRootRef.current;
@@ -981,7 +1140,7 @@ export function ChatPanel({
   }, [historyQuery]);
 
   useEffect(() => {
-    if (!confirmClearOpen && !stickerPickerOpen) return;
+    if (!confirmClearOpen && !stickerPickerOpen && !headerActionsOpen) return;
     const handleOutside = (ev: MouseEvent) => {
       if (
         confirmClearOpen &&
@@ -997,11 +1156,19 @@ export function ChatPanel({
       ) {
         setStickerPickerOpen(false);
       }
+      if (
+        headerActionsOpen &&
+        headerActionsWrapRef.current &&
+        !headerActionsWrapRef.current.contains(ev.target as Node)
+      ) {
+        setHeaderActionsOpen(false);
+      }
     };
     const handleEsc = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         setConfirmClearOpen(false);
         setStickerPickerOpen(false);
+        setHeaderActionsOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -1010,7 +1177,7 @@ export function ChatPanel({
       document.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [confirmClearOpen, stickerPickerOpen]);
+  }, [confirmClearOpen, stickerPickerOpen, headerActionsOpen]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -1060,9 +1227,11 @@ export function ChatPanel({
     setError(null);
     setUploadError(null);
     setMentionState(null);
+    setManualRelax(false);
+    setIdleRelax(false);
     setLastSentHadUploads(filesToSend.length > 0);
     setSending(true);
-    setReactionSignal({ kind: 'curious', nonce: Date.now() });
+    setReactionSignal({ kind: 'nod', nonce: Date.now() });
     if (!overrideText) {
       setInput('');
       setPendingUploads([]);
@@ -1149,6 +1318,7 @@ export function ChatPanel({
       setSending(false);
     }
   };
+  handleSendRef.current = handleSend;
 
   const activeBusyMember = useMemo(
     () =>
@@ -1192,6 +1362,9 @@ export function ChatPanel({
           id: member.slug,
           bot: member,
           isBusy: memberBusy,
+          isListening: voice.isRecording,
+          voiceLevelRef: voice.voiceLevelRef,
+          isRelaxing: effectiveRelax && !st.dancing,
           busyLabel: memberBusy
             ? classifyLiveProgress(member.status.currentTask, lastSentHadUploads).label
             : undefined,
@@ -1211,6 +1384,9 @@ export function ChatPanel({
         id: headerBotForState.slug,
         bot: headerBotForState,
         isBusy: directBusy,
+        isListening: voice.isRecording,
+        voiceLevelRef: voice.voiceLevelRef,
+        isRelaxing: effectiveRelax && !companionState.dancing,
         busyLabel: directBusy
           ? classifyLiveProgress(headerBotForState.status.currentTask, lastSentHadUploads).label
           : undefined,
@@ -1230,6 +1406,9 @@ export function ChatPanel({
     companionState,
     headerBotForState,
     lastSentHadUploads,
+    voice.isRecording,
+    voice.voiceLevelRef,
+    effectiveRelax,
   ]);
 
   const dockedHeaderBots = useMemo<BotInfo[]>(() => {
@@ -1375,6 +1554,8 @@ export function ChatPanel({
           onMove={handleMoveCompanion}
           onToggleDance={handleToggleCompanionDance}
           onCelebrate={handleCelebrateCompanion}
+          onTriggerReaction={handleTriggerCompanionReaction}
+          onToggleRelax={handleToggleRelax}
           onDock={handleDockCompanion}
         />
       )}
@@ -1387,14 +1568,28 @@ export function ChatPanel({
           {/* Centro: Muñeco(s) 3D de cuerpo entero girable 360° (solo los acoplados) + burbujita de rol limpia */}
           <div className="kubo-header-center">
             {dockedHeaderBots.length > 0 && (
-              <div className="kubo-header-stage-shell">
+              <div className="kubo-header-stage-shell" ref={headerActionsWrapRef}>
                 <HeaderBotStage3D
                   bots={dockedHeaderBots}
                   isTeam={dockedHeaderBots.length > 1}
                   isBusy={isBusyNow}
+                  isDancing={headerDancing}
+                  isListening={voice.isRecording}
+                  voiceLevelRef={voice.voiceLevelRef}
+                  isRelaxing={effectiveRelax}
                   theme={theme}
                   reactionSignal={reactionSignal}
                 />
+                <button
+                  type="button"
+                  className={`kubo-header-anim-btn ${headerActionsOpen ? 'is-active' : ''}`}
+                  onClick={() => setHeaderActionsOpen((v) => !v)}
+                  title="Animaciones del Kubi"
+                  aria-label="Animaciones del Kubi"
+                  aria-expanded={headerActionsOpen}
+                >
+                  <Sparkles size={12} />
+                </button>
                 {hasSideMargins && (
                   <button
                     type="button"
@@ -1414,10 +1609,117 @@ export function ChatPanel({
                     <ArrowDownRight size={13} />
                   </button>
                 )}
+
+                {headerActionsOpen && (
+                  <div
+                    className="kubo-header-anim-popover"
+                    role="toolbar"
+                    aria-label="Movimientos del Kubi"
+                  >
+                    <button
+                      type="button"
+                      className="kubo-anim-pill"
+                      onClick={() => {
+                        setManualRelax(false);
+                        setReactionSignal({ kind: 'wave', nonce: Date.now() });
+                      }}
+                    >
+                      <Hand size={12} />
+                      <span>Saludar</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="kubo-anim-pill"
+                      onClick={() => {
+                        setManualRelax(false);
+                        setReactionSignal({ kind: 'nod', nonce: Date.now() });
+                      }}
+                    >
+                      <Check size={12} />
+                      <span>Asentir</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="kubo-anim-pill"
+                      onClick={() => {
+                        setManualRelax(false);
+                        setReactionSignal({ kind: 'think', nonce: Date.now() });
+                      }}
+                    >
+                      <Brain size={12} />
+                      <span>Pensar</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="kubo-anim-pill"
+                      onClick={() => {
+                        setManualRelax(false);
+                        setReactionSignal({ kind: 'surprise', nonce: Date.now() });
+                      }}
+                    >
+                      <Zap size={12} />
+                      <span>Sorpresa</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="kubo-anim-pill"
+                      onClick={() => {
+                        setManualRelax(false);
+                        setReactionSignal({ kind: 'celebrate', nonce: Date.now() });
+                      }}
+                    >
+                      <PartyPopper size={12} />
+                      <span>Festejo</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`kubo-anim-pill ${headerDancing ? 'is-active' : ''}`}
+                      onClick={() => {
+                        setManualRelax(false);
+                        setHeaderDancing((v) => !v);
+                      }}
+                      aria-pressed={headerDancing}
+                    >
+                      <Music size={12} />
+                      <span>{headerDancing ? 'Pausar' : 'Baile'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`kubo-anim-pill ${effectiveRelax ? 'is-active' : ''}`}
+                      onClick={handleToggleRelax}
+                      aria-pressed={effectiveRelax}
+                    >
+                      <Moon size={12} />
+                      <span>{effectiveRelax ? 'Despertar' : 'Relax'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
             <div className="kubo-role-pill-wrap">
-              {isBusyNow ? (
+              {voice.isRecording ? (
+                <span
+                  className="kubo-live-progress-pill is-listening"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span
+                    className="state-dot pulse-live"
+                    style={{ background: readableAccent.activeBar }}
+                  />
+                  <Mic size={12} className="kubo-progress-icon-pulse" />
+                  <span>Escuchando atento...</span>
+                </span>
+              ) : voice.isTranscribing ? (
+                <span
+                  className="kubo-live-progress-pill"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <Loader2 size={12} className="spin" />
+                  <span>Transcribiendo audio...</span>
+                </span>
+              ) : isBusyNow ? (
                 <span
                   className="kubo-live-progress-pill"
                   role="status"
@@ -1787,6 +2089,20 @@ export function ChatPanel({
       {/* Composer flotante elegante */}
       <div className="fb-composer-dock">
         {uploadError && <div className="fb-upload-error">{uploadError}</div>}
+        {voice.error && (
+          <div className="kubo-voice-error" role="status" aria-live="polite">
+            <Mic size={13} />
+            <span>{voice.error}</span>
+            <button
+              type="button"
+              className="kubo-voice-error-close"
+              onClick={voice.clearError}
+              aria-label="Cerrar aviso de micrófono"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
         {pendingUploads.length > 0 && (
           <div className="fb-composer-stack">
             <div className="fb-composer-chips">
@@ -1842,7 +2158,9 @@ export function ChatPanel({
           )}
 
           <form
-            className="fb-composer-box"
+            className={`fb-composer-box ${voice.isRecording ? 'is-voice-recording' : ''} ${
+              voice.isTranscribing ? 'is-voice-transcribing' : ''
+            }`}
             onSubmit={(e) => {
               e.preventDefault();
               void handleSend();
@@ -1859,83 +2177,193 @@ export function ChatPanel({
                 e.target.value = '';
               }}
             />
-            <button
-              type="button"
-              className="fb-attach-btn"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={sending || pendingUploads.length >= MAX_UPLOADS}
-              aria-label="Adjuntar archivos"
-              title="Adjuntar archivos (PDF, imágenes, CSV, TXT, MD, JSON · máx. 3)"
-            >
-              <Paperclip size={16} />
-            </button>
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={input}
-              onChange={(e) => {
-                const nextVal = e.target.value;
-                setInput(nextVal);
-                syncMentionFromInput(nextVal, e.target.selectionStart);
-              }}
-              onClick={(e) => {
-                syncMentionFromInput(e.currentTarget.value, e.currentTarget.selectionStart);
-              }}
-              onKeyUp={(e) => {
-                if (['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(e.key)) return;
-                syncMentionFromInput(e.currentTarget.value, e.currentTarget.selectionStart);
-              }}
-              onKeyDown={(e) => {
-                const mentionOpen =
-                  mode === 'team' &&
-                  Boolean(mentionState) &&
-                  filteredMentionMembers.length > 0;
-                if (mentionOpen) {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    setMentionIndex((i) => (i + 1) % filteredMentionMembers.length);
-                    return;
+            {voice.isRecording ? (
+              <div className="kubo-voice-live-bar" role="status" aria-live="polite">
+                <span className="kubo-voice-live-dot" aria-hidden="true" />
+                <div className="kubo-voice-wave" aria-hidden="true">
+                  {voice.waveBars.map((level, idx) => (
+                    <span
+                      key={idx}
+                      className="kubo-voice-wave-bar"
+                      style={{ transform: `scaleY(${Math.max(0.22, level).toFixed(2)})` }}
+                    />
+                  ))}
+                </div>
+                <span className="kubo-voice-timer">{formatVoiceDuration(voice.elapsedSec)}</span>
+                <span className="kubo-voice-mode-hint">
+                  {voiceAutoSend
+                    ? 'Auto · envía al terminar'
+                    : 'Manual · revisás antes de enviar'}
+                </span>
+                <div className="kubo-voice-live-actions">
+                  <button
+                    type="button"
+                    className="kubo-voice-cancel-btn"
+                    onClick={voice.cancelRecording}
+                    title="Cancelar grabación"
+                    aria-label="Cancelar grabación"
+                  >
+                    <X size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="kubo-voice-stop-btn"
+                    onClick={voice.stopRecording}
+                    title={voiceAutoSend ? 'Detener y enviar ahora' : 'Detener y transcribir'}
+                    aria-label={voiceAutoSend ? 'Detener y enviar' : 'Detener grabación'}
+                  >
+                    <Square size={12} fill="currentColor" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="fb-attach-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={sending || voice.isTranscribing || pendingUploads.length >= MAX_UPLOADS}
+                  aria-label="Adjuntar archivos"
+                  title="Adjuntar archivos (PDF, imágenes, CSV, TXT, MD, JSON · máx. 3)"
+                >
+                  <Paperclip size={16} />
+                </button>
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={input}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setInput(nextVal);
+                    syncMentionFromInput(nextVal, e.target.selectionStart);
+                  }}
+                  onClick={(e) => {
+                    syncMentionFromInput(e.currentTarget.value, e.currentTarget.selectionStart);
+                  }}
+                  onKeyUp={(e) => {
+                    if (['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(e.key)) return;
+                    syncMentionFromInput(e.currentTarget.value, e.currentTarget.selectionStart);
+                  }}
+                  onKeyDown={(e) => {
+                    const mentionOpen =
+                      mode === 'team' &&
+                      Boolean(mentionState) &&
+                      filteredMentionMembers.length > 0;
+                    if (mentionOpen) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setMentionIndex((i) => (i + 1) % filteredMentionMembers.length);
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setMentionIndex(
+                          (i) => (i - 1 + filteredMentionMembers.length) % filteredMentionMembers.length
+                        );
+                        return;
+                      }
+                      if (e.key === 'Enter' || e.key === 'Tab') {
+                        e.preventDefault();
+                        const picked = filteredMentionMembers[mentionIndex] ?? filteredMentionMembers[0];
+                        if (picked) insertMention(picked);
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setMentionState(null);
+                        return;
+                      }
+                    }
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSend();
+                    }
+                  }}
+                  placeholder={
+                    voice.isTranscribing
+                      ? 'Transcribiendo tu audio con Gemini...'
+                      : mode === 'team'
+                        ? `Escribile a ${effectiveTeamName}... (usá @ para mencionar)`
+                        : `Escribile a ${bot?.name ?? 'tu bot'}...`
                   }
-                  if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setMentionIndex(
-                      (i) => (i - 1 + filteredMentionMembers.length) % filteredMentionMembers.length
-                    );
-                    return;
+                  disabled={sending || voice.isTranscribing}
+                />
+
+                {voice.isTranscribing ? (
+                  <span
+                    className="kubo-voice-transcribing-pill"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <Loader2 size={13} className="spin" />
+                    <span>Transcribiendo</span>
+                  </span>
+                ) : (
+                  <div className="kubo-voice-controls">
+                    <button
+                      type="button"
+                      className={`kubo-voice-auto-btn ${voiceAutoSend ? 'is-active' : ''}`}
+                      onClick={handleToggleVoiceAutoSend}
+                      disabled={sending}
+                      aria-pressed={voiceAutoSend}
+                      aria-label="Envío automático al terminar de hablar"
+                      title={
+                        voiceAutoSend
+                          ? 'Modo Automático activo: envía directo al terminar de hablar'
+                          : 'Envío automático al terminar de hablar'
+                      }
+                    >
+                      <Zap size={13} />
+                      <span>Auto</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`kubo-voice-mic-btn ${voiceAutoSend ? 'is-auto' : ''}`}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0 || sending) return;
+                        e.preventDefault();
+                        micHoldStartRef.current = performance.now();
+                        void voice.startRecording();
+                      }}
+                      onKeyDown={(e) => {
+                        if ((e.key === 'Enter' || e.key === ' ') && !sending) {
+                          e.preventDefault();
+                          micHoldStartRef.current = 0;
+                          void voice.startRecording();
+                        }
+                      }}
+                      disabled={sending}
+                      aria-label={
+                        voiceAutoSend
+                          ? 'Hablar y enviar directo'
+                          : 'Hablar y revisar antes de enviar'
+                      }
+                      title={
+                        voiceAutoSend
+                          ? 'Mantener presionado o tocar para hablar (envío automático)'
+                          : 'Mantener presionado o tocar para hablar (revisás antes de enviar)'
+                      }
+                    >
+                      <Mic size={16} />
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  className="fb-send-btn"
+                  disabled={
+                    sending ||
+                    voice.isTranscribing ||
+                    (!input.trim() && pendingUploads.length === 0)
                   }
-                  if (e.key === 'Enter' || e.key === 'Tab') {
-                    e.preventDefault();
-                    const picked = filteredMentionMembers[mentionIndex] ?? filteredMentionMembers[0];
-                    if (picked) insertMention(picked);
-                    return;
-                  }
-                  if (e.key === 'Escape') {
-                    e.preventDefault();
-                    setMentionState(null);
-                    return;
-                  }
-                }
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSend();
-                }
-              }}
-              placeholder={
-                mode === 'team'
-                  ? `Escribile a ${effectiveTeamName}... (usá @ para mencionar)`
-                  : `Escribile a ${bot?.name ?? 'tu bot'}...`
-              }
-              disabled={sending}
-            />
-            <button
-              type="submit"
-              className="fb-send-btn"
-              disabled={sending || (!input.trim() && pendingUploads.length === 0)}
-              aria-label="Enviar mensaje"
-              title="Enviar (Enter)"
-            >
-              <ArrowUp size={17} strokeWidth={2.4} />
-            </button>
+                  aria-label="Enviar mensaje"
+                  title="Enviar (Enter)"
+                >
+                  <ArrowUp size={17} strokeWidth={2.4} />
+                </button>
+              </>
+            )}
           </form>
         </div>
         {messages.length === 0 && (

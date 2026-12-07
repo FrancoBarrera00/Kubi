@@ -1,6 +1,17 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ArrowUpToLine, Music, PartyPopper } from 'lucide-react';
+import { useEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react';
+import {
+  ArrowUpToLine,
+  Brain,
+  Check,
+  Hand,
+  Moon,
+  Music,
+  PartyPopper,
+  Sparkles,
+  Zap,
+} from 'lucide-react';
 import type { BotInfo } from '../types';
+import type { KuboReactionKind } from '../three/BotCharacter3D';
 import { getReadableAccentColor, type ThemeMode } from '../utils/colorContrast';
 import { HeaderBotStage3D, type KuboReactionSignal } from './HeaderBotStage3D';
 
@@ -187,6 +198,9 @@ export interface FloatingCompanionItem {
   id: string;
   bot: BotInfo;
   isBusy: boolean;
+  isListening?: boolean;
+  voiceLevelRef?: MutableRefObject<number>;
+  isRelaxing?: boolean;
   busyLabel?: string;
   state: CompanionState;
   reactionSignal: KuboReactionSignal | null;
@@ -198,6 +212,8 @@ interface FloatingKuboCompanionProps {
   onMove: (id: string, xPct: number, yPct: number, side: 'left' | 'right') => void;
   onToggleDance: (id: string) => void;
   onCelebrate: (id: string) => void;
+  onTriggerReaction?: (id: string, kind: KuboReactionKind) => void;
+  onToggleRelax?: (id: string) => void;
   onDock: (id: string) => void;
 }
 
@@ -207,11 +223,14 @@ export function FloatingKuboCompanion({
   onMove,
   onToggleDance,
   onCelebrate,
+  onTriggerReaction,
+  onToggleRelax,
   onDock,
 }: FloatingKuboCompanionProps) {
   const layerRef = useRef<HTMLDivElement | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [crossingId, setCrossingId] = useState<string | null>(null);
+  const [openActionsId, setOpenActionsId] = useState<string | null>(null);
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const crossingTimerRef = useRef<number | null>(null);
 
@@ -416,6 +435,9 @@ export function FloatingKuboCompanion({
                 isTeam={false}
                 isBusy={item.isBusy}
                 isDancing={item.state.dancing}
+                isListening={item.isListening}
+                voiceLevelRef={item.voiceLevelRef}
+                isRelaxing={item.isRelaxing}
                 lookTowardSide={safePos.side}
                 theme={theme}
                 reactionSignal={item.reactionSignal}
@@ -443,9 +465,9 @@ export function FloatingKuboCompanion({
               </div>
             )}
 
-            {/* Mini-barra flotante minimalista: 3 íconos circulares translúcidos solo al hover */}
+            {/* Mini-barra flotante minimalista con acciones 3D */}
             <div
-              className="kubo-companion-minibar"
+              className={`kubo-companion-minibar ${openActionsId === item.id ? 'is-expanded' : ''}`}
               role="toolbar"
               aria-label={`Acciones de ${item.bot.name}`}
             >
@@ -480,9 +502,25 @@ export function FloatingKuboCompanion({
 
               <button
                 type="button"
+                className={`kubo-companion-mini-btn ${openActionsId === item.id ? 'is-active' : ''}`}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  setOpenActionsId((prev) => (prev === item.id ? null : item.id));
+                }}
+                data-tooltip="Más movimientos"
+                title="Más movimientos"
+                aria-label={`Más movimientos (${item.bot.name})`}
+                aria-expanded={openActionsId === item.id}
+              >
+                <Sparkles size={13} />
+              </button>
+
+              <button
+                type="button"
                 className="kubo-companion-mini-btn is-dock"
                 onClick={(ev) => {
                   ev.stopPropagation();
+                  setOpenActionsId(null);
                   onDock(item.id);
                 }}
                 data-tooltip="Volver arriba"
@@ -492,6 +530,81 @@ export function FloatingKuboCompanion({
                 <ArrowUpToLine size={13} />
               </button>
             </div>
+
+            {openActionsId === item.id && (
+              <div
+                className="kubo-companion-extra-bar"
+                role="toolbar"
+                aria-label={`Movimientos expresivos de ${item.bot.name}`}
+              >
+                <button
+                  type="button"
+                  className="kubo-companion-mini-btn"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    onTriggerReaction?.(item.id, 'wave');
+                  }}
+                  data-tooltip="Saludar"
+                  title="Saludar"
+                  aria-label={`Saludar (${item.bot.name})`}
+                >
+                  <Hand size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="kubo-companion-mini-btn"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    onTriggerReaction?.(item.id, 'nod');
+                  }}
+                  data-tooltip="Asentir"
+                  title="Asentir"
+                  aria-label={`Asentir (${item.bot.name})`}
+                >
+                  <Check size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="kubo-companion-mini-btn"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    onTriggerReaction?.(item.id, 'think');
+                  }}
+                  data-tooltip="Pensar"
+                  title="Pensar"
+                  aria-label={`Pensar (${item.bot.name})`}
+                >
+                  <Brain size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="kubo-companion-mini-btn"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    onTriggerReaction?.(item.id, 'surprise');
+                  }}
+                  data-tooltip="Sorpresa"
+                  title="Sorpresa"
+                  aria-label={`Sorpresa (${item.bot.name})`}
+                >
+                  <Zap size={12} />
+                </button>
+                <button
+                  type="button"
+                  className={`kubo-companion-mini-btn ${item.isRelaxing ? 'is-active' : ''}`}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    onToggleRelax?.(item.id);
+                  }}
+                  data-tooltip={item.isRelaxing ? 'Despertar' : 'Relax'}
+                  title={item.isRelaxing ? 'Despertar' : 'Relax / Siesta'}
+                  aria-label={`Relax (${item.bot.name})`}
+                  aria-pressed={Boolean(item.isRelaxing)}
+                >
+                  <Moon size={12} />
+                </button>
+              </div>
+            )}
           </div>
         );
       })}

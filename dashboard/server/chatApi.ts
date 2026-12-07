@@ -1247,6 +1247,113 @@ export async function handleChatApiRequest(
     return true;
   }
 
+  // 2b-bis. POST /api/voice/transcribe (Transcripción real de audio con Gemini 4 Hydrogen)
+  if (urlObj.pathname === '/api/voice/transcribe' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const cfg = await getGeminiConfig(repoRoot, req);
+    if (!cfg.apiKey) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Configurá tu GEMINI_API_KEY para usar el dictado por voz con Gemini.',
+      });
+      return true;
+    }
+
+    const rawAudio = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    const b64 = rawAudio.includes(',') ? rawAudio.slice(rawAudio.indexOf(',') + 1) : rawAudio;
+    if (!b64) {
+      sendJson(res, 400, { ok: false, error: 'No se recibió audio para transcribir.' });
+      return true;
+    }
+
+    const audioBytes = Buffer.from(b64, 'base64');
+    const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
+    if (audioBytes.length < 120) {
+      sendJson(res, 200, { ok: true, text: '', modelUsed: cfg.model });
+      return true;
+    }
+    if (audioBytes.length > MAX_AUDIO_BYTES) {
+      sendJson(res, 400, { ok: false, error: 'El audio supera el límite de 15 MB.' });
+      return true;
+    }
+
+    const rawMime = typeof body.mimeType === 'string' ? body.mimeType.toLowerCase().trim() : '';
+    const baseMime = rawMime.split(';')[0]?.trim() || 'audio/webm';
+    const ALLOWED_AUDIO_MIMES: Record<string, string> = {
+      'audio/webm': 'audio/webm',
+      'audio/ogg': 'audio/ogg',
+      'audio/mp4': 'audio/mp4',
+      'audio/x-m4a': 'audio/mp4',
+      'audio/m4a': 'audio/mp4',
+      'audio/wav': 'audio/wav',
+      'audio/wave': 'audio/wav',
+      'audio/mpeg': 'audio/mpeg',
+      'audio/mp3': 'audio/mpeg',
+    };
+    const mimeType = ALLOWED_AUDIO_MIMES[baseMime] ?? 'audio/webm';
+    const contextHint =
+      typeof body.contextHint === 'string' ? body.contextHint.trim().slice(0, 240) : '';
+
+    const transcribePrompt = [
+      'Transcribí con máxima precisión el siguiente audio hablado por el usuario.',
+      'Reglas estrictas:',
+      '- Idioma principal: español argentino (rioplatense), respetando modismos, voseo, cifras, nombres propios y términos técnicos o en inglés tal como se digan.',
+      '- Si el usuario hace pausas para pensar o dice muletillas vacías ("eh", "mmm"), limpiá ligeramente las muletillas sin alterar el significado ni inventar palabras.',
+      '- Agregá puntuación natural (signos de pregunta, comas, puntos).',
+      '- Devolvé EXCLUSIVAMENTE el texto transcripto limpio, sin comillas, sin prefijos ("Transcripción:") y sin explicaciones.',
+      '- Si el audio es solo silencio, ruido de fondo o no contiene voz inteligible, devolvé una cadena vacía.',
+      contextHint ? `Contexto de conversación (nombres/temas posibles): ${contextHint}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const ai = new GoogleGenAI({ apiKey: cfg.apiKey });
+      const { response, usedModel } = await generateWithFallback(
+        ai,
+        cfg.model || DEFAULT_MODEL,
+        [
+          {
+            role: 'user',
+            parts: [
+              { text: transcribePrompt },
+              {
+                inlineData: {
+                  mimeType,
+                  data: b64,
+                },
+              },
+            ],
+          },
+        ],
+        {
+          temperature: 0.1,
+        }
+      );
+
+      let text = (response.text ?? '').trim();
+      text = text
+        .replace(/^["'«]+|["'»]+$/g, '')
+        .replace(/^(?:transcripci[oó]n|texto)\s*:\s*/i, '')
+        .trim();
+      if (/^(?:\(silencio\)|\[silencio\]|silencio|ninguno|sin voz)$/i.test(text)) {
+        text = '';
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        text,
+        modelUsed: usedModel,
+      });
+    } catch (err) {
+      sendJson(res, 502, {
+        ok: false,
+        error: extractApiErrorMessage(err),
+      });
+    }
+    return true;
+  }
+
   // 2c. GET / POST / DELETE /api/teams (Equipos dinámicos)
   if (urlObj.pathname === '/api/teams' && req.method === 'GET') {
     const teams = await loadTeams(repoRoot);

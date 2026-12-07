@@ -1,12 +1,12 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { BotInfo } from '../types';
-import { BotCharacter3D } from '../three/BotCharacter3D';
+import { BotCharacter3D, type KuboReactionKind } from '../three/BotCharacter3D';
 import { isDarkColor, type ThemeMode } from '../utils/colorContrast';
 
 export interface KuboReactionSignal {
-  kind: 'curious' | 'wave' | 'celebrate';
+  kind: KuboReactionKind;
   nonce: number;
 }
 
@@ -15,6 +15,10 @@ interface HeaderBotStage3DProps {
   isTeam?: boolean;
   isBusy?: boolean;
   isDancing?: boolean;
+  isListening?: boolean;
+  voiceLevelRef?: MutableRefObject<number>;
+  isRelaxing?: boolean;
+  isThinkingPreview?: boolean;
   lookTowardSide?: 'left' | 'right' | null;
   theme?: ThemeMode;
   /** Muestra una sombra de contacto radial ultra suave debajo (true en Modal; false en Header y Compañero Libre) */
@@ -40,6 +44,10 @@ interface StageRuntime {
   pointerActive: boolean;
   isHovered: boolean;
   isDancing: boolean;
+  isListening: boolean;
+  voiceLevelRef?: MutableRefObject<number>;
+  isRelaxing: boolean;
+  isThinkingPreview: boolean;
   lookTowardSide: 'left' | 'right' | null;
   // Trackball 360° physics
   isDragging: boolean;
@@ -81,6 +89,10 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
   isTeam = false,
   isBusy = false,
   isDancing = false,
+  isListening = false,
+  voiceLevelRef,
+  isRelaxing = false,
+  isThinkingPreview = false,
   lookTowardSide = null,
   theme = 'dark',
   showContactShadow = false,
@@ -183,6 +195,10 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
       pointerActive: false,
       isHovered: false,
       isDancing,
+      isListening,
+      voiceLevelRef,
+      isRelaxing,
+      isThinkingPreview,
       lookTowardSide,
       isDragging: false,
       activePointerId: null,
@@ -323,6 +339,10 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
       for (const character of runtime.characters.values()) {
         character.update(dt, elapsed, gazeTarget, runtime.isHovered, false, userRotating, {
           isDancing: runtime.isDancing,
+          isListening: runtime.isListening,
+          voiceLevel: runtime.isListening ? runtime.voiceLevelRef?.current ?? 0 : 0,
+          isRelaxing: runtime.isRelaxing,
+          isThinkingPreview: runtime.isThinkingPreview,
           lookTowardSide: runtime.lookTowardSide,
         });
       }
@@ -471,6 +491,10 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
     for (const character of runtime.characters.values()) {
       character.update(0.016, runtime.clock.elapsedTime, null, runtime.isHovered, false, false, {
         isDancing: runtime.isDancing,
+        isListening: runtime.isListening,
+        voiceLevel: runtime.isListening ? runtime.voiceLevelRef?.current ?? 0 : 0,
+        isRelaxing: runtime.isRelaxing,
+        isThinkingPreview: runtime.isThinkingPreview,
         lookTowardSide: runtime.lookTowardSide,
       });
     }
@@ -481,8 +505,12 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
     const runtime = runtimeRef.current;
     if (!runtime || runtime.disposed) return;
     runtime.isDancing = isDancing;
+    runtime.isListening = isListening;
+    runtime.voiceLevelRef = voiceLevelRef;
+    runtime.isRelaxing = isRelaxing;
+    runtime.isThinkingPreview = isThinkingPreview;
     runtime.lookTowardSide = lookTowardSide;
-  }, [isDancing, lookTowardSide]);
+  }, [isDancing, isListening, voiceLevelRef, isRelaxing, isThinkingPreview, lookTowardSide]);
 
   useEffect(() => {
     if (!reactionSignal) return;
@@ -502,7 +530,7 @@ export const HeaderBotStage3D = memo(function HeaderBotStage3D({
       ref={hostRef}
       className={`kubo-header-3d-stage ${isTeam ? 'is-team' : 'is-single'} ${
         dragging ? 'is-dragging' : ''
-      } ${isBusy ? 'is-busy' : ''}`}
+      } ${isBusy ? 'is-busy' : ''} ${isListening ? 'is-listening' : ''}`}
       style={{ width: `${width}px`, height: `${height}px` }}
       role="img"
       aria-label={ariaLabel}
