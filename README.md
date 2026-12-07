@@ -16,7 +16,7 @@
 
 <br />
 
-<img src="docs/vitrina.png" alt="Vitrina 3D de Kubi" width="850" />
+<img src="./docs/vitrina.png" alt="Vitrina 3D de Kubi" width="850" />
 
 </div>
 
