@@ -28,6 +28,7 @@ import {
   normalizeBodyType,
   normalizeFaceStyle,
   normalizeHeadAccessory,
+  resolveBotRecipe,
 } from '../three/botRecipes';
 import { HeaderBotStage3D } from './HeaderBotStage3D';
 
@@ -88,6 +89,7 @@ const ACCESSORY_OPTIONS: Array<{ value: '' | ToyHeadAccessory; label: string }> 
 ];
 
 const DEFAULT_PERSONALITY = 'Cercana, curiosa y directa en español rioplatense claro';
+const PREVIEW_NEW_BOT_SLUG = 'nuevo-bot';
 
 function summarizeShortRole(rawRole: string): string {
   const firstLine =
@@ -314,6 +316,10 @@ export function CreateBotModal({
     setError(null);
     try {
       const resolvedShortRole = customShortRole.trim() || summarizeShortRole(role);
+      const fallbackRecipe = !isEdit ? resolveBotRecipe(PREVIEW_NEW_BOT_SLUG, color) : null;
+      const resolvedBodyType = bodyType || fallbackRecipe?.bodyType;
+      const resolvedFaceStyle = faceStyle || fallbackRecipe?.faceStyle;
+      const resolvedHeadAccessory = headAccessory || fallbackRecipe?.headAccessory;
       const res = await fetch(
         isEdit && initial ? `/api/bots/${encodeURIComponent(initial.slug)}` : '/api/bots',
         {
@@ -326,9 +332,9 @@ export function CreateBotModal({
             personality: personality.trim(),
             color,
             toolPermissions,
-            ...(bodyType ? { bodyType } : {}),
-            ...(faceStyle ? { faceStyle } : {}),
-            ...(headAccessory ? { headAccessory } : {}),
+            ...(resolvedBodyType ? { bodyType: resolvedBodyType } : {}),
+            ...(resolvedFaceStyle ? { faceStyle: resolvedFaceStyle } : {}),
+            ...(resolvedHeadAccessory ? { headAccessory: resolvedHeadAccessory } : {}),
           }),
         }
       );
@@ -355,19 +361,12 @@ export function CreateBotModal({
   };
 
   const previewBots = useMemo<BotInfo[]>(() => {
-    const slug =
-      initial?.slug ||
-      name
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '') ||
-      'nuevo-bot';
+    const slug = initial?.slug || PREVIEW_NEW_BOT_SLUG;
     return [
       {
         slug,
-        name: name.trim() || 'Tu nuevo Kubi',
-        role: role.trim() || 'Especialista personal',
+        name: initial?.name || 'Tu nuevo Kubi',
+        role: 'Especialista personal',
         skills: [],
         memoria: '',
         avatarUrl: null,
@@ -386,7 +385,7 @@ export function CreateBotModal({
         },
       },
     ];
-  }, [initial?.slug, name, role, color, bodyType, faceStyle, headAccessory]);
+  }, [initial?.slug, initial?.name, color, bodyType, faceStyle, headAccessory]);
 
   const submitAccent = useMemo(() => getReadableAccentColor(color, theme), [color, theme]);
   const shortRole = useMemo(
