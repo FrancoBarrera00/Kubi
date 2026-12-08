@@ -49,19 +49,40 @@ import type { InlineImageInput } from './tools/nanoBanana';
 
 const execFileAsync = promisify(execFile);
 
-export const DEFAULT_MODEL = 'gemini-2.5-flash';
-export const DEEP_MODEL = 'gemini-2.5-pro';
-const FALLBACK_MODELS = ['gemini-2.5-flash'];
-const VALID_GEMINI_MODELS = new Set<string>([DEFAULT_MODEL, DEEP_MODEL]);
+export const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+export const SAVER_SECONDARY_MODEL = 'gemini-4-hydrogen';
+export const DEEP_MODEL = 'gemini-4-neon';
+const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+const HIGH_THINKING_MODELS = new Set<string>([
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemini-4-argon',
+]);
+const SAVER_TIER_MODELS = new Set<string>([
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+]);
+const VALID_GEMINI_MODELS = new Set<string>([
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemini-4-argon',
+]);
 
 function normalizeModel(raw?: string): string {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return DEFAULT_MODEL;
   if (VALID_GEMINI_MODELS.has(trimmed)) return trimmed;
   const lower = trimmed.toLowerCase();
-  if (lower.includes('pro') || lower.includes('neon')) {
+  if (lower.includes('argon')) return 'gemini-4-argon';
+  if (lower.includes('carbon')) return 'gemini-4-carbon';
+  if (lower.includes('neon') || lower.includes('2.5-pro') || lower.includes('pro')) {
     return DEEP_MODEL;
   }
+  if (lower.includes('3.8-flash')) return 'gemini-3.8-flash';
+  if (lower.includes('hydrogen')) return SAVER_SECONDARY_MODEL;
   return DEFAULT_MODEL;
 }
 
@@ -126,9 +147,9 @@ function selectChatModelAndThinking(params: {
   } = params;
   const normalized = normalizeModel(configuredModel);
 
-  // Si el usuario desactivó Modo Ahorro o eligió manualmente un modelo fijo (ej. Pro), respetar su elección explícita
-  if (!quotaSaver || normalized !== DEFAULT_MODEL) {
-    const isDeep = normalized === DEEP_MODEL;
+  // Si el usuario desactivó Modo Ahorro, respetar estrictamente el modelo elegido en el selector
+  if (!quotaSaver) {
+    const isDeep = HIGH_THINKING_MODELS.has(normalized);
     return {
       model: normalized,
       thinkingLevel: isDeep ? 'medium' : 'low',
@@ -151,23 +172,82 @@ function selectChatModelAndThinking(params: {
       userMessage
     );
 
-  // Escalado automático a Gemini 2.5 Pro solo ante adjuntos pesados, herramientas complejas/encadenadas o modo equipo
+  // Con Modo Ahorro activo: reservar el modelo elegido (o Neon si estaba en tier rápido) solo para tareas complejas o archivos pesados
   if (hasHeavyUploads || hasComplexToolIntent || isTeamMode || asksDeepAnalysis) {
+    const complexModel = SAVER_TIER_MODELS.has(normalized) ? DEEP_MODEL : normalized;
+    const isDeep = HIGH_THINKING_MODELS.has(complexModel);
     return {
-      model: DEEP_MODEL,
-      thinkingLevel: 'medium',
-      thinkingEnum: ThinkingLevel.MEDIUM,
+      model: complexModel,
+      thinkingLevel: isDeep ? 'medium' : 'low',
+      thinkingEnum: isDeep ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
       routingMode: 'escalated',
     };
   }
 
-  // Charla diaria, preguntas rápidas, resúmenes y dictado -> Gemini 2.5 Flash con thinkingLevel 'low'
+  // Charla diaria, preguntas rápidas, resúmenes y dictado -> Flash-Lite o Hydrogen con thinkingLevel 'low'
+  const saverModel =
+    normalized === SAVER_SECONDARY_MODEL ? SAVER_SECONDARY_MODEL : DEFAULT_MODEL;
   return {
-    model: DEFAULT_MODEL,
+    model: saverModel,
     thinkingLevel: 'low',
     thinkingEnum: ThinkingLevel.LOW,
     routingMode: 'saver',
   };
+}
+
+function getHttpStatusFromError(err: unknown): number | undefined {
+  if (typeof err === 'object' && err !== null) {
+    if ('status' in err) {
+      const n = Number((err as { status?: unknown }).status);
+      if (Number.isFinite(n) && n >= 100) return n;
+    }
+    if ('code' in err) {
+      const n = Number((err as { code?: unknown }).code);
+      if (Number.isFinite(n) && n >= 100) return n;
+    }
+  }
+  return undefined;
+}
+
+export function formatFriendlyGeminiError(err: unknown): string {
+  const status = getHttpStatusFromError(err);
+  const raw = extractApiErrorMessage(err);
+  const lower = raw.toLowerCase();
+
+  const isQuotaOrBilling =
+    status === 429 ||
+    status === 403 ||
+    /\b429\b/.test(lower) ||
+    /\b403\b/.test(lower) ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit') ||
+    lower.includes('permission_denied') ||
+    lower.includes('billing') ||
+    lower.includes('forbidden');
+
+  if (isQuotaOrBilling) {
+    return 'Este modelo superó el límite gratuito o requiere API paga. Probá bajar a **Flash-Lite** o **Hydrogen** en Ajustes.';
+  }
+
+  const isOverloaded =
+    status === 503 ||
+    /\b503\b/.test(lower) ||
+    lower.includes('service unavailable') ||
+    lower.includes('unavailable') ||
+    lower.includes('overloaded') ||
+    lower.includes('high demand');
+
+  if (isOverloaded) {
+    return 'Este modelo está con mucha demanda en Google justo ahora. Probá de nuevo en unos segundos o cambiá a **Flash-Lite**.';
+  }
+
+  // Evitar devolver bloques JSON crudos si vino un error raro del SDK
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    return 'No se pudo completar la solicitud con Gemini API. Revisá tu clave o probá con **Flash-Lite** en Ajustes.';
+  }
+  return trimmed || 'Error inesperado comunicándose con Gemini API.';
 }
 
 function extractApiErrorMessage(err: unknown): string {
@@ -1557,7 +1637,7 @@ async function runBotTurn(params: {
             const q = String(args.query ?? '').trim();
             if (!q) return { ok: false, error: 'Consulta vacía.' };
 
-            // 1. Intentar Google Search Grounding nativo de Gemini (probando modelo activo y fallback a gemini-2.5-flash ante 429)
+            // 1. Intentar Google Search Grounding nativo de Gemini (probando modelo activo y fallback a Flash-Lite ante 429)
             const groundingModels = Array.from(
               new Set([activeModel, DEFAULT_MODEL])
             );
@@ -2225,7 +2305,7 @@ export async function handleChatApiRequest(
         } catch (err) {
           if (attempt === 0 && isTemporary503Error(err)) {
             retried = true;
-            await sleep(900);
+            await sleep(1500);
             continue;
           }
           throw err;
@@ -2247,7 +2327,7 @@ export async function handleChatApiRequest(
       sendJson(res, statusCode, {
         ok: false,
         model: requestedModel,
-        error: extractApiErrorMessage(err),
+        error: formatFriendlyGeminiError(err),
       });
     }
     return true;
@@ -2681,7 +2761,7 @@ export async function handleChatApiRequest(
     return true;
   }
 
-  // 2b-bis. POST /api/voice/transcribe (Transcripción ultrarrápida de audio con gemini-2.5-flash)
+  // 2b-bis. POST /api/voice/transcribe (Transcripción ultrarrápida de audio con Flash-Lite / Hydrogen)
   if (urlObj.pathname === '/api/voice/transcribe' && req.method === 'POST') {
     req.setTimeout(REQUEST_TIMEOUT_MS);
     res.setTimeout(REQUEST_TIMEOUT_MS);
@@ -2846,12 +2926,14 @@ export async function handleChatApiRequest(
       const status =
         lower.includes('429') || lower.includes('quota')
           ? 429
-          : lower.includes('503') || lower.includes('unavailable') || lower.includes('overloaded')
-            ? 503
-            : 502;
+          : lower.includes('403') || lower.includes('permission') || lower.includes('billing')
+            ? 403
+            : lower.includes('503') || lower.includes('unavailable') || lower.includes('overloaded')
+              ? 503
+              : 502;
       sendJson(res, status, {
         ok: false,
-        error: msg,
+        error: formatFriendlyGeminiError(err),
       });
     } finally {
       if (uploadedFileName) {
@@ -3175,7 +3257,7 @@ export async function handleChatApiRequest(
         });
       } catch (err) {
         writeSse('error', {
-          error: extractApiErrorMessage(err),
+          error: formatFriendlyGeminiError(err),
         });
       } finally {
         clearInterval(keepAliveTimer);

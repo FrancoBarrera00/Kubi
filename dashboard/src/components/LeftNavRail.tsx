@@ -377,7 +377,7 @@ export function LeftNavRail({
                 </span>
               </span>
               <span className="fb-apikey-model">
-                {geminiModel ? formatModelDisplayName(geminiModel) : 'Gemini 2.5 Flash'}
+                {geminiModel ? formatModelDisplayName(geminiModel) : 'Gemini 3.5 Flash-Lite'}
               </span>
             </span>
           </button>

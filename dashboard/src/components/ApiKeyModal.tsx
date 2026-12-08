@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   KeyRound,
   X,
@@ -24,6 +25,7 @@ import {
   GEMINI_MODEL_OPTIONS,
   buildGeminiHeaders,
   formatModelDisplayName,
+  getGeminiModelOption,
   getStoredGeminiKey,
   getStoredGeminiModel,
   getStoredQuotaSaver,
@@ -72,6 +74,192 @@ function createDraftFromStatus(c: PublicConnectorStatus): ConnectorDraft {
   };
 }
 
+function renderInlineBold(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) =>
+    part.startsWith('**') && part.endsWith('**') ? (
+      <strong key={idx}>{part.slice(2, -2)}</strong>
+    ) : (
+      <span key={idx}>{part}</span>
+    )
+  );
+}
+
+interface ModelDropdownProps {
+  value: string;
+  onChange: (nextModel: string) => void;
+  onOpenChange?: (open: boolean) => void;
+}
+
+function ModelDropdown({ value, onChange, onOpenChange }: ModelDropdownProps) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
+
+  const active = getGeminiModelOption(value);
+
+  const setOpenState = useCallback(
+    (next: boolean) => {
+      setOpen(next);
+      onOpenChange?.(next);
+    },
+    [onOpenChange]
+  );
+
+  const updateMenuPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const gap = 6;
+    const desiredMaxHeight = 224; // max-h-56 (14rem)
+    const spaceAbove = rect.top - 16;
+    const spaceBelow = window.innerHeight - rect.bottom - 16;
+
+    // Preferir abrir hacia arriba si hay espacio suficiente para no tapar los botones inferiores del modal
+    const openUpward = spaceAbove >= Math.min(desiredMaxHeight, 180) || spaceAbove > spaceBelow;
+
+    if (openUpward) {
+      const maxHeight = Math.max(120, Math.min(desiredMaxHeight, spaceAbove - gap));
+      setMenuStyle({
+        position: 'fixed',
+        left: rect.left,
+        width: rect.width,
+        bottom: window.innerHeight - rect.top + gap,
+        maxHeight,
+      });
+    } else {
+      const maxHeight = Math.max(120, Math.min(desiredMaxHeight, spaceBelow - gap));
+      setMenuStyle({
+        position: 'fixed',
+        left: rect.left,
+        width: rect.width,
+        top: rect.bottom + gap,
+        maxHeight,
+      });
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateMenuPosition();
+    const onResizeOrScroll = () => updateMenuPosition();
+    window.addEventListener('resize', onResizeOrScroll);
+    window.addEventListener('scroll', onResizeOrScroll, true);
+    return () => {
+      window.removeEventListener('resize', onResizeOrScroll);
+      window.removeEventListener('scroll', onResizeOrScroll, true);
+    };
+  }, [open, updateMenuPosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (ev: MouseEvent) => {
+      const target = ev.target as Node | null;
+      if (
+        (triggerRef.current && triggerRef.current.contains(target)) ||
+        (menuRef.current && menuRef.current.contains(target))
+      ) {
+        return;
+      }
+      setOpenState(false);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setOpenState(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open, setOpenState]);
+
+  const portalTarget = typeof document !== 'undefined' ? document.body : null;
+
+  return (
+    <div className="kubo-model-dropdown">
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`kubo-model-trigger ${open ? 'is-open' : ''}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="Seleccionar modelo Gemini"
+        onClick={() => setOpenState(!open)}
+      >
+        <span className="kubo-model-trigger-left">
+          <span
+            className="kubo-model-dot"
+            style={{ backgroundColor: active.color, boxShadow: `0 0 8px ${active.color}66` }}
+            aria-hidden="true"
+          />
+          <span className="kubo-model-trigger-name">{active.name}</span>
+        </span>
+        <span className="kubo-model-trigger-right">
+          <span className={`kubo-model-badge tone-${active.badgeTone}`}>{active.badge}</span>
+          <ChevronDown size={14} className={`kubo-model-chevron ${open ? 'is-open' : ''}`} />
+        </span>
+      </button>
+
+      {open &&
+        portalTarget &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className="kubo-model-menu"
+            role="listbox"
+            aria-label="Modelos Gemini disponibles"
+            style={menuStyle}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {GEMINI_MODEL_OPTIONS.map((opt) => {
+              const selected = opt.id === active.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  className={`kubo-model-option ${selected ? 'is-selected' : ''}`}
+                  onClick={() => {
+                    onChange(opt.id);
+                    setOpenState(false);
+                  }}
+                >
+                  <span
+                    className="kubo-model-dot"
+                    style={{ backgroundColor: opt.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="kubo-model-option-main">
+                    <span className="kubo-model-option-name">{opt.name}</span>
+                    <span className="kubo-model-option-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="kubo-model-option-sub">{opt.subtitle}</span>
+                  </span>
+                  <span className="kubo-model-option-right">
+                    <span className={`kubo-model-badge tone-${opt.badgeTone}`}>{opt.badge}</span>
+                    <span className="kubo-model-check" aria-hidden="true">
+                      {selected ? <Check size={13} /> : null}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>,
+          portalTarget
+        )}
+    </div>
+  );
+}
+
 export function ApiKeyModal({
   configured,
   currentModel,
@@ -93,6 +281,7 @@ export function ApiKeyModal({
   // --- Pestaña 1: Motor Gemini ---
   const [apiKey, setApiKey] = useState(() => getStoredGeminiKey());
   const [model, setModel] = useState(initialModel);
+  const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [quotaSaver, setQuotaSaver] = useState(() => getStoredQuotaSaver());
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -165,7 +354,7 @@ export function ApiKeyModal({
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') onClose();
+      if (ev.key === 'Escape' && !modelDropdownOpen) onClose();
     };
     const onOAuthMsg = (ev: MessageEvent) => {
       if (ev.origin !== window.location.origin) return;
@@ -210,7 +399,7 @@ export function ApiKeyModal({
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('message', onOAuthMsg);
     };
-  }, [onClose]);
+  }, [onClose, modelDropdownOpen]);
 
   const handleTestGeminiConnection = async () => {
     setTesting(true);
@@ -640,7 +829,7 @@ export function ApiKeyModal({
               <h2>Ajustes de Kubi</h2>
               <p className="modal-slug">
                 {activeTab === 'gemini'
-                  ? 'Motor Gemini 2.5, Google Search y Nano Banana (.env local ignorado por Git)'
+                  ? 'Motor Gemini, Google Search y Nano Banana'
                   : 'Conectá tus apps diarias para que tus Kubis las usen por vos.'}
               </p>
             </div>
@@ -705,22 +894,17 @@ export function ApiKeyModal({
               />
             </label>
 
-            <label className="field-group">
-              <span>Modelo Gemini (fallback automático a Gemini 2.5 Flash)</span>
-              <select
+            <div className="field-group">
+              <span>Modelo Gemini (respaldo automático a Flash-Lite)</span>
+              <ModelDropdown
                 value={model}
-                onChange={(e) => {
-                  setModel(e.target.value);
+                onChange={(nextModel) => {
+                  setModel(nextModel);
                   setTestResult(null);
                 }}
-              >
-                {GEMINI_MODEL_OPTIONS.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+                onOpenChange={setModelDropdownOpen}
+              />
+            </div>
 
             <div className={`kubo-quota-saver-card ${quotaSaver ? 'is-enabled' : ''}`}>
               <div className="kubo-quota-saver-copy">
@@ -729,8 +913,8 @@ export function ApiKeyModal({
                   <span>Modo Ahorro de Cuota (Recomendado)</span>
                 </div>
                 <p className="kubo-quota-saver-desc">
-                  Usa Gemini 2.5 Flash para respuestas rápidas y carga apps solo cuando las pedís,
-                  triplicando tus preguntas gratis.
+                  Usa Flash-Lite / Hydrogen para charla rápida y dictado, y reserva tu modelo
+                  elegido para tareas complejas o archivos pesados.
                 </p>
               </div>
               <button
@@ -752,7 +936,7 @@ export function ApiKeyModal({
             {testResult && (
               <div className={testResult.ok ? 'config-ok-banner' : 'config-error-banner'}>
                 {testResult.ok ? <Check size={14} /> : <AlertCircle size={14} />}
-                <span>{testResult.message}</span>
+                <span>{renderInlineBold(testResult.message)}</span>
               </div>
             )}
 

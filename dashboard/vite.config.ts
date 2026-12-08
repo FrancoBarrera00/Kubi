@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   DEFAULT_MODEL,
+  formatFriendlyGeminiError,
   generateWithFallback,
   getGeminiConfig,
   handleChatApiRequest,
@@ -1174,7 +1175,10 @@ function botsLiveApiPlugin(): Plugin {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(
         JSON.stringify({
-          error: error instanceof Error ? error.message : 'Error interno en API local',
+          error:
+            error instanceof HttpError
+              ? error.message
+              : formatFriendlyGeminiError(error),
         })
       );
     }
