@@ -49,13 +49,35 @@ import type { InlineImageInput } from './tools/nanoBanana';
 
 const execFileAsync = promisify(execFile);
 
-export const DEFAULT_MODEL = 'gemini-4-hydrogen';
-export const DEEP_MODEL = 'gemini-4-neon';
-const FALLBACK_MODELS = ['gemini-3.8-flash'];
+export const DEFAULT_MODEL = 'gemini-2.5-flash';
+export const DEEP_MODEL = 'gemini-2.5-pro';
+const FALLBACK_MODELS = ['gemini-2.5-flash'];
+const VALID_GEMINI_MODELS = new Set<string>([DEFAULT_MODEL, DEEP_MODEL]);
 
 function normalizeModel(raw?: string): string {
   const trimmed = (raw ?? '').trim();
-  return trimmed || DEFAULT_MODEL;
+  if (!trimmed) return DEFAULT_MODEL;
+  if (VALID_GEMINI_MODELS.has(trimmed)) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('pro') || lower.includes('neon')) {
+    return DEEP_MODEL;
+  }
+  return DEFAULT_MODEL;
+}
+
+function isTemporary503Error(err: unknown): boolean {
+  const status =
+    typeof err === 'object' && err !== null && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : NaN;
+  if (status === 503) return true;
+  const msg = extractApiErrorMessage(err).toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('service unavailable') ||
+    msg.includes('unavailable') ||
+    msg.includes('overloaded')
+  );
 }
 
 function sleep(ms: number): Promise<void> {
@@ -104,7 +126,7 @@ function selectChatModelAndThinking(params: {
   } = params;
   const normalized = normalizeModel(configuredModel);
 
-  // Si el usuario desactivó Modo Ahorro o eligió manualmente un modelo fijo (ej. Neon o Flash), respetar su elección explícita
+  // Si el usuario desactivó Modo Ahorro o eligió manualmente un modelo fijo (ej. Pro), respetar su elección explícita
   if (!quotaSaver || normalized !== DEFAULT_MODEL) {
     const isDeep = normalized === DEEP_MODEL;
     return {
@@ -129,7 +151,7 @@ function selectChatModelAndThinking(params: {
       userMessage
     );
 
-  // Escalado automático a Neon solo ante adjuntos pesados, herramientas complejas/encadenadas o modo equipo
+  // Escalado automático a Gemini 2.5 Pro solo ante adjuntos pesados, herramientas complejas/encadenadas o modo equipo
   if (hasHeavyUploads || hasComplexToolIntent || isTeamMode || asksDeepAnalysis) {
     return {
       model: DEEP_MODEL,
@@ -139,7 +161,7 @@ function selectChatModelAndThinking(params: {
     };
   }
 
-  // Charla diaria, preguntas rápidas, resúmenes y dictado -> Hydrogen con thinkingLevel 'low'
+  // Charla diaria, preguntas rápidas, resúmenes y dictado -> Gemini 2.5 Flash con thinkingLevel 'low'
   return {
     model: DEFAULT_MODEL,
     thinkingLevel: 'low',
@@ -1535,9 +1557,9 @@ async function runBotTurn(params: {
             const q = String(args.query ?? '').trim();
             if (!q) return { ok: false, error: 'Consulta vacía.' };
 
-            // 1. Intentar Google Search Grounding nativo de Gemini (probando modelo activo y flash-lite ante 429)
+            // 1. Intentar Google Search Grounding nativo de Gemini (probando modelo activo y fallback a gemini-2.5-flash ante 429)
             const groundingModels = Array.from(
-              new Set([activeModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])
+              new Set([activeModel, DEFAULT_MODEL])
             );
             for (const gModel of groundingModels) {
               try {
@@ -2186,27 +2208,45 @@ export async function handleChatApiRequest(
     const startedAt = Date.now();
     try {
       const ai = new GoogleGenAI({ apiKey });
-      const { response, usedModel } = await generateWithFallback(
-        ai,
-        requestedModel,
-        'Respondé únicamente: OK',
-        {
-          temperature: 0,
-          maxOutputTokens: 16,
+      let response: GenerateContentResponse | undefined;
+      let retried = false;
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          response = await ai.models.generateContent({
+            model: requestedModel,
+            contents: 'Respondé únicamente: OK',
+            config: {
+              temperature: 0,
+              maxOutputTokens: 16,
+            },
+          });
+          break;
+        } catch (err) {
+          if (attempt === 0 && isTemporary503Error(err)) {
+            retried = true;
+            await sleep(900);
+            continue;
+          }
+          throw err;
         }
-      );
+      }
+
       const latencyMs = Date.now() - startedAt;
       sendJson(res, 200, {
         ok: true,
-        model: usedModel,
+        model: requestedModel,
         requestedModel,
-        fallbackUsed: usedModel !== requestedModel,
+        fallbackUsed: false,
+        retried,
         latencyMs,
-        reply: (response.text ?? 'OK').trim(),
+        reply: (response?.text ?? 'OK').trim(),
       });
     } catch (err) {
-      sendJson(res, 400, {
+      const statusCode = isTemporary503Error(err) ? 503 : 400;
+      sendJson(res, statusCode, {
         ok: false,
+        model: requestedModel,
         error: extractApiErrorMessage(err),
       });
     }
@@ -2641,7 +2681,7 @@ export async function handleChatApiRequest(
     return true;
   }
 
-  // 2b-bis. POST /api/voice/transcribe (Transcripción ultrarrápida de audio con gemini-4-hydrogen)
+  // 2b-bis. POST /api/voice/transcribe (Transcripción ultrarrápida de audio con gemini-2.5-flash)
   if (urlObj.pathname === '/api/voice/transcribe' && req.method === 'POST') {
     req.setTimeout(REQUEST_TIMEOUT_MS);
     res.setTimeout(REQUEST_TIMEOUT_MS);

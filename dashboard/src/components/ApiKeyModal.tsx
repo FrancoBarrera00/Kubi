@@ -237,6 +237,7 @@ export function ApiKeyModal({
         ok?: boolean;
         model?: string;
         fallbackUsed?: boolean;
+        retried?: boolean;
         latencyMs?: number;
         error?: string;
       };
@@ -250,12 +251,12 @@ export function ApiKeyModal({
       }
 
       const resolvedModel = data.model || selectedModel;
-      const fallbackTag = data.fallbackUsed ? ' (fallback automático)' : '';
+      const retryTag = data.retried ? ' (tras 1 reintento)' : '';
       setTestResult({
         ok: true,
         message: `Conectado correctamente · Respondió: ${formatModelDisplayName(
           resolvedModel
-        )}${fallbackTag} · ${data.latencyMs ?? 0}ms`,
+        )}${retryTag} · ${data.latencyMs ?? 0}ms`,
       });
     } catch (err) {
       setTestResult({
@@ -639,7 +640,7 @@ export function ApiKeyModal({
               <h2>Ajustes de Kubi</h2>
               <p className="modal-slug">
                 {activeTab === 'gemini'
-                  ? 'Motor Gemini 4, Google Search y Nano Banana (.env local ignorado por Git)'
+                  ? 'Motor Gemini 2.5, Google Search y Nano Banana (.env local ignorado por Git)'
                   : 'Conectá tus apps diarias para que tus Kubis las usen por vos.'}
               </p>
             </div>
@@ -705,7 +706,7 @@ export function ApiKeyModal({
             </label>
 
             <label className="field-group">
-              <span>Modelo Gemini (fallback automático a Gemini 3.8 Flash)</span>
+              <span>Modelo Gemini (fallback automático a Gemini 2.5 Flash)</span>
               <select
                 value={model}
                 onChange={(e) => {
@@ -728,7 +729,7 @@ export function ApiKeyModal({
                   <span>Modo Ahorro de Cuota (Recomendado)</span>
                 </div>
                 <p className="kubo-quota-saver-desc">
-                  Usa Hydrogen para respuestas rápidas y carga apps solo cuando las pedís,
+                  Usa Gemini 2.5 Flash para respuestas rápidas y carga apps solo cuando las pedís,
                   triplicando tus preguntas gratis.
                 </p>
               </div>

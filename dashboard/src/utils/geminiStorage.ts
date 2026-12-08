@@ -1,28 +1,37 @@
 export const GEMINI_KEY_STORAGE = 'fabrica_bots_gemini_api_key';
 export const GEMINI_MODEL_STORAGE = 'fabrica_bots_gemini_model';
 export const GEMINI_QUOTA_SAVER_STORAGE = 'fabrica_bots_quota_saver';
-export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 
 export const GEMINI_MODEL_OPTIONS = [
-  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Recomendado)' },
-  { id: 'gemini-4-neon', label: 'Gemini 4 Neon' },
-  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Rápido / Ahorro)' },
+  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Razonamiento)' },
 ] as const;
+
+export function normalizeGeminiModel(raw?: string): string {
+  const trimmed = (raw ?? '').trim();
+  if (GEMINI_MODEL_OPTIONS.some((m) => m.id === trimmed)) {
+    return trimmed;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('pro') || lower.includes('neon')) {
+    return 'gemini-2.5-pro';
+  }
+  return DEFAULT_GEMINI_MODEL;
+}
 
 export function formatModelDisplayName(modelId?: string): string {
   if (!modelId) return '';
   const match = GEMINI_MODEL_OPTIONS.find((m) => m.id === modelId);
-  if (match) return match.label.replace(' (Recomendado)', '');
+  if (match) return match.label.replace(/\s*\([^)]*\)$/, '');
   return modelId;
 }
 
 export function formatShortModelName(modelId?: string): string {
   if (!modelId) return '';
   const lower = modelId.toLowerCase();
-  if (lower.includes('hydrogen')) return 'Hydrogen';
-  if (lower.includes('neon')) return 'Neon';
-  if (lower.includes('carbon')) return 'Carbon';
-  if (lower.includes('3.8-flash')) return '3.8 Flash';
+  if (lower.includes('2.5-flash')) return '2.5 Flash';
+  if (lower.includes('2.5-pro')) return '2.5 Pro';
   return formatModelDisplayName(modelId);
 }
 
@@ -48,7 +57,7 @@ export function getStoredGeminiKey(): string {
 export function getStoredGeminiModel(): string {
   try {
     const raw = (window.localStorage.getItem(GEMINI_MODEL_STORAGE) ?? '').trim();
-    return raw || DEFAULT_GEMINI_MODEL;
+    return normalizeGeminiModel(raw);
   } catch {
     return DEFAULT_GEMINI_MODEL;
   }
@@ -82,7 +91,7 @@ export function saveStoredGeminiConfig(
       window.localStorage.setItem(GEMINI_KEY_STORAGE, apiKey.trim());
     }
     if (model.trim()) {
-      window.localStorage.setItem(GEMINI_MODEL_STORAGE, model.trim());
+      window.localStorage.setItem(GEMINI_MODEL_STORAGE, normalizeGeminiModel(model));
     }
     if (typeof quotaSaver === 'boolean') {
       window.localStorage.setItem(GEMINI_QUOTA_SAVER_STORAGE, quotaSaver ? '1' : '0');
@@ -93,7 +102,7 @@ export function saveStoredGeminiConfig(
 }
 
 export function buildGeminiHeaders(extra?: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const headers: Record<string, string> = {};
   const key = getStoredGeminiKey();
   const model = getStoredGeminiModel();
   const quotaSaver = getStoredQuotaSaver();
@@ -104,5 +113,5 @@ export function buildGeminiHeaders(extra?: Record<string, string>): Record<strin
     headers['x-gemini-model'] = model;
   }
   headers['x-gemini-quota-saver'] = quotaSaver ? '1' : '0';
-  return headers;
+  return { ...headers, ...(extra ?? {}) };
 }
