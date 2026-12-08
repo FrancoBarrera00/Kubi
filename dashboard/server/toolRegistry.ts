@@ -648,9 +648,9 @@ export async function buildTurnToolSuite(params: {
       connectedLabels.push(metaName);
     }
 
-    // Modo Fácil directo (Google Workspace Apps Script, Notion, Obsidian, NotebookLM local, Todoist, GitHub)
-    if (!entry.isCustom && entry.mode === 'easy') {
-      const directTools = buildDirectConnectorTools(entry);
+    // Modo Fácil u OAuth 1-clic (Google Workspace, Notion, Obsidian, NotebookLM local, Todoist, GitHub)
+    if (!entry.isCustom && (entry.mode === 'easy' || entry.mode === 'oauth')) {
+      const directTools = buildDirectConnectorTools(entry, repoRoot);
       for (const dt of directTools) {
         toolsMap.set(dt.name, {
           name: dt.name,

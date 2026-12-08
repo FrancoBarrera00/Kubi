@@ -149,17 +149,25 @@ export interface PublicConnectorStatus {
   isCustom: boolean;
   enabled: boolean;
   connected: boolean;
-  mode: 'easy' | 'mcp';
+  mode: 'oauth' | 'easy' | 'mcp';
   supportsMcpOverride: boolean;
   defaultMcpUrl?: string;
   defaultMcpStdioHint?: string;
-  stepsCriollo: [string, string, string];
+  stepsCriollo: string[];
   hasAppsScriptTemplate?: boolean;
   hasApiToken: boolean;
   maskedApiToken?: string;
   hasWebAppUrl: boolean;
   maskedWebAppUrl?: string;
   sharedSecretPreview?: string;
+  googleOAuth?: {
+    hasClientId: boolean;
+    maskedClientId?: string;
+    hasClientSecret: boolean;
+    fromEnv: boolean;
+    connectedEmail?: string;
+    hasTokens: boolean;
+  };
   localPath?: string;
   mcp?: {
     transport: 'stdio' | 'http';

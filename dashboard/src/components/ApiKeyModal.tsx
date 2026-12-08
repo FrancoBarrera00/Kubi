@@ -12,9 +12,9 @@ import {
   Copy,
   Plus,
   Trash2,
-  ShieldCheck,
   ExternalLink,
   HelpCircle,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { PublicConnectorStatus } from '../types';
 import { ConnectorIcon, getConnectorShortName } from './ConnectorIcon';
@@ -40,9 +40,11 @@ interface ApiKeyModalProps {
 }
 
 interface ConnectorDraft {
-  mode: 'easy' | 'mcp';
+  mode: 'oauth' | 'easy' | 'mcp';
   apiToken: string;
   webAppUrl: string;
+  googleClientId: string;
+  googleClientSecret: string;
   localPath: string;
   mcpTransport: 'http' | 'stdio';
   mcpUrl: string;
@@ -56,6 +58,8 @@ function createDraftFromStatus(c: PublicConnectorStatus): ConnectorDraft {
     mode: c.mode,
     apiToken: '',
     webAppUrl: '',
+    googleClientId: '',
+    googleClientSecret: '',
     localPath: c.localPath ?? '',
     mcpTransport: c.mcp?.transport ?? (c.defaultMcpUrl ? 'http' : 'stdio'),
     mcpUrl: c.mcp?.url ?? c.defaultMcpUrl ?? '',
@@ -99,12 +103,15 @@ export function ApiKeyModal({
   const [loadingConnectors, setLoadingConnectors] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(focusConnectorId ?? null);
   const [guideOpenIds, setGuideOpenIds] = useState<Record<string, boolean>>({});
+  const [advancedOpenIds, setAdvancedOpenIds] = useState<Record<string, boolean>>({});
   const [drafts, setDrafts] = useState<Record<string, ConnectorDraft>>({});
   const [busyConnectorId, setBusyConnectorId] = useState<string | null>(null);
   const [connectorNotices, setConnectorNotices] = useState<
     Record<string, { ok: boolean; message: string }>
   >({});
   const [copiedScript, setCopiedScript] = useState(false);
+  const [copiedCallbackUri, setCopiedCallbackUri] = useState(false);
+  const [oauthCredsOpen, setOauthCredsOpen] = useState(false);
 
   // Formulario "+ Agregar MCP personalizado"
   const [showAddCustom, setShowAddCustom] = useState(false);
@@ -156,8 +163,49 @@ export function ApiKeyModal({
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') onClose();
     };
+    const onOAuthMsg = (ev: MessageEvent) => {
+      if (ev.origin !== window.location.origin) return;
+      const data = ev.data as {
+        type?: string;
+        ok?: boolean;
+        email?: string;
+        error?: string;
+      } | null;
+      if (!data || data.type !== 'kubi-google-oauth-done') return;
+
+      setBusyConnectorId(null);
+      if (data.ok) {
+        setConnectorNotices((prev) => ({
+          ...prev,
+          'google-workspace': {
+            ok: true,
+            message: `¡Conectado a Google Workspace${data.email ? ` (${data.email})` : ''}!`,
+          },
+        }));
+        fetch('/api/connectors', { cache: 'no-store' })
+          .then((r) => r.json())
+          .then((d: { connectors?: PublicConnectorStatus[] }) => {
+            if (Array.isArray(d.connectors)) {
+              setConnectors(d.connectors);
+            }
+          })
+          .catch(() => undefined);
+      } else {
+        setConnectorNotices((prev) => ({
+          ...prev,
+          'google-workspace': {
+            ok: false,
+            message: data.error || 'No se pudo completar la autorización con Google.',
+          },
+        }));
+      }
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('message', onOAuthMsg);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('message', onOAuthMsg);
+    };
   }, [onClose]);
 
   const handleTestGeminiConnection = async () => {
@@ -266,6 +314,14 @@ export function ApiKeyModal({
       mode,
       ...(d.apiToken.trim() ? { apiToken: d.apiToken.trim() } : {}),
       ...(d.webAppUrl.trim() ? { webAppUrl: d.webAppUrl.trim() } : {}),
+      ...(mode === 'oauth' && (d.googleClientId.trim() || d.googleClientSecret.trim())
+        ? {
+            googleOAuth: {
+              ...(d.googleClientId.trim() ? { clientId: d.googleClientId.trim() } : {}),
+              ...(d.googleClientSecret.trim() ? { clientSecret: d.googleClientSecret.trim() } : {}),
+            },
+          }
+        : {}),
       localPath: d.localPath.trim(),
       ...(mode === 'mcp'
         ? {
@@ -281,8 +337,79 @@ export function ApiKeyModal({
     };
   };
 
-  const handleTestConnector = async (c: PublicConnectorStatus) => {
+  const handleStartGoogleOAuth = async (c: PublicConnectorStatus) => {
     const d = drafts[c.id] ?? createDraftFromStatus(c);
+    setBusyConnectorId(c.id);
+    setConnectorNotices((prev) => {
+      const copy = { ...prev };
+      delete copy[c.id];
+      return copy;
+    });
+    try {
+      const res = await fetch('/api/connectors/google-workspace/oauth/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(d.googleClientId.trim() ? { clientId: d.googleClientId.trim() } : {}),
+          ...(d.googleClientSecret.trim() ? { clientSecret: d.googleClientSecret.trim() } : {}),
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        authUrl?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.authUrl) {
+        setOauthCredsOpen(true);
+        setConnectorNotices((prev) => ({
+          ...prev,
+          [c.id]: {
+            ok: false,
+            message:
+              data.error ||
+              'Cargá tu Client ID de Google abajo (una sola vez) para habilitar el botón.',
+          },
+        }));
+        setBusyConnectorId(null);
+        return;
+      }
+
+      const w = 520;
+      const h = 640;
+      const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - w) / 2));
+      const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - h) / 2));
+      const popup = window.open(
+        data.authUrl,
+        'kubi-google-oauth',
+        `width=${w},height=${h},left=${left},top=${top},popup=yes`
+      );
+      if (!popup) {
+        setConnectorNotices((prev) => ({
+          ...prev,
+          [c.id]: {
+            ok: false,
+            message: 'Tu navegador bloqueó la ventana emergente. Permití popups para localhost y reintentá.',
+          },
+        }));
+        setBusyConnectorId(null);
+      }
+    } catch (err) {
+      setConnectorNotices((prev) => ({
+        ...prev,
+        [c.id]: {
+          ok: false,
+          message: err instanceof Error ? err.message : 'Error iniciando conexión con Google.',
+        },
+      }));
+      setBusyConnectorId(null);
+    }
+  };
+
+  const handleTestConnector = async (
+    c: PublicConnectorStatus,
+    overrideDraft?: ConnectorDraft
+  ) => {
+    const d = overrideDraft ?? drafts[c.id] ?? createDraftFromStatus(c);
     setBusyConnectorId(c.id);
     setConnectorNotices((prev) => {
       const copy = { ...prev };
@@ -316,6 +443,19 @@ export function ApiKeyModal({
     }
   };
 
+  const handleConnectCanva = async (c: PublicConnectorStatus) => {
+    const base = drafts[c.id] ?? createDraftFromStatus(c);
+    const nextDraft: ConnectorDraft = {
+      ...base,
+      mode: 'mcp',
+      mcpTransport: 'stdio',
+      mcpCommand: 'npx',
+      mcpArgsText: '-y mcp-remote https://mcp.canva.com/mcp',
+    };
+    updateDraft(c.id, nextDraft, c);
+    await handleTestConnector(c, nextDraft);
+  };
+
   const handleSaveConnector = async (c: PublicConnectorStatus, enabled = true) => {
     const d = drafts[c.id] ?? createDraftFromStatus(c);
     setBusyConnectorId(c.id);
@@ -339,7 +479,7 @@ export function ApiKeyModal({
         [c.id]: {
           ok: true,
           message: enabled
-            ? 'Guardado en connectors.local.json (ignorado por Git).'
+            ? '¡Conexión guardada en tu compu!'
             : 'Conector pausado.',
         },
       }));
@@ -375,7 +515,7 @@ export function ApiKeyModal({
         ...prev,
         [c.id]: {
           ok: true,
-          message: c.isCustom ? 'Servidor MCP eliminado.' : 'Conector desconectado y credenciales limpiadas.',
+          message: c.isCustom ? 'App eliminada.' : 'Conector desconectado y credenciales limpiadas.',
         },
       }));
     } finally {
@@ -491,7 +631,7 @@ export function ApiKeyModal({
               <p className="modal-slug">
                 {activeTab === 'gemini'
                   ? 'Motor Gemini 4, Google Search y Nano Banana (.env local ignorado por Git)'
-                  : 'Conectores de apps diarias y Cliente MCP Universal (connectors.local.json)'}
+                  : 'Conectá tus apps diarias para que tus Kubis las usen por vos.'}
               </p>
             </div>
           </div>
@@ -606,9 +746,9 @@ export function ApiKeyModal({
           <div className="modal-body kubo-connectors-body">
             <div className="kubo-connectors-topbar">
               <div className="kubo-connectors-privacy">
-                <ShieldCheck size={14} />
                 <span>
-                  Claves solo en tu PC (<code>connectors.local.json</code>) · Escrituras con confirmación.
+                  🔒 Tus claves se guardan solo en tu compu. Kubi siempre te pide permiso antes de
+                  modificar algo.
                 </span>
               </div>
               <button
@@ -617,7 +757,7 @@ export function ApiKeyModal({
                 onClick={() => setShowAddCustom((v) => !v)}
               >
                 <Plus size={14} />
-                <span>+ MCP personalizado</span>
+                <span>Conectar otra app</span>
               </button>
             </div>
 
@@ -784,206 +924,539 @@ export function ApiKeyModal({
 
                       {isOpen && (
                         <div className="kubo-connector-details">
-                          {/* Selector Modo Fácil vs Modo MCP cuando aplica */}
-                          {c.supportsMcpOverride && !c.isCustom && c.id !== 'canva' && (
-                            <div className="kubo-connector-mode-switch">
-                              <button
-                                type="button"
-                                className={`kubo-mode-chip ${
-                                  draft.mode === 'easy' ? 'is-active' : ''
-                                }`}
-                                onClick={() => updateDraft(c.id, { mode: 'easy' }, c)}
-                              >
-                                Modo Fácil (Recomendado)
-                              </button>
-                              <button
-                                type="button"
-                                className={`kubo-mode-chip ${
-                                  draft.mode === 'mcp' ? 'is-active' : ''
-                                }`}
-                                onClick={() => updateDraft(c.id, { mode: 'mcp' }, c)}
-                              >
-                                Modo Avanzado (Servidor MCP)
-                              </button>
-                            </div>
-                          )}
-
-                          {/* Configuración especial Canva MCP Oficial */}
+                          {/* --- CANVA: Vista simple + Configuración avanzada desplegable --- */}
                           {c.id === 'canva' && (
-                            <>
-                              <div className="kubo-connector-mode-switch">
+                            <div className="kubo-gws-easy-box">
+                              <div className="kubo-google-oauth-primary">
                                 <button
                                   type="button"
-                                  className={`kubo-mode-chip ${
-                                    draft.mcpTransport === 'http' ? 'is-active' : ''
-                                  }`}
-                                  onClick={() =>
-                                    updateDraft(
-                                      c.id,
-                                      {
-                                        mode: 'mcp',
-                                        mcpTransport: 'http',
-                                        mcpUrl: draft.mcpUrl || 'https://mcp.canva.com/mcp',
-                                      },
-                                      c
-                                    )
-                                  }
+                                  className="kubo-canva-connect-btn"
+                                  onClick={() => void handleConnectCanva(c)}
+                                  disabled={isBusy}
                                 >
-                                  Streamable HTTP (https://mcp.canva.com/mcp)
-                                </button>
-                                <button
-                                  type="button"
-                                  className={`kubo-mode-chip ${
-                                    draft.mcpTransport === 'stdio' ? 'is-active' : ''
-                                  }`}
-                                  onClick={() =>
-                                    updateDraft(
-                                      c.id,
-                                      {
-                                        mode: 'mcp',
-                                        mcpTransport: 'stdio',
-                                        mcpCommand: 'npx',
-                                        mcpArgsText: '-y mcp-remote https://mcp.canva.com/mcp',
-                                      },
-                                      c
-                                    )
-                                  }
-                                >
-                                  Login OAuth en navegador (mcp-remote)
+                                  {isBusy ? (
+                                    <Loader2 size={15} className="spin" />
+                                  ) : (
+                                    <ExternalLink size={15} />
+                                  )}
+                                  <span>
+                                    {isBusy
+                                      ? 'Abriendo Canva...'
+                                      : 'Conectar mi cuenta de Canva'}
+                                  </span>
                                 </button>
                               </div>
 
-                              {draft.mcpTransport === 'http' ? (
-                                <div className="kubo-custom-mcp-grid">
-                                  <label className="field-group">
-                                    <span>Endpoint MCP Oficial de Canva</span>
-                                    <input
-                                      type="url"
-                                      value={draft.mcpUrl}
-                                      onChange={(e) =>
-                                        updateDraft(c.id, { mcpUrl: e.target.value }, c)
-                                      }
-                                      placeholder="https://mcp.canva.com/mcp"
-                                    />
-                                  </label>
+                              <ol className="kubo-criollo-steps kubo-inline-steps">
+                                <li>
+                                  Tocá <strong>Conectar mi cuenta de Canva</strong>.
+                                </li>
+                                <li>Iniciá sesión en la ventana que se abre y aceptá el permiso.</li>
+                                <li>Volvé a Kubi y pedile a tu bot el diseño que quieras.</li>
+                              </ol>
+
+                              <div className="kubo-criollo-guide kubo-advanced-box">
+                                <button
+                                  type="button"
+                                  className="kubo-criollo-guide-toggle"
+                                  onClick={() =>
+                                    setAdvancedOpenIds((prev) => ({
+                                      ...prev,
+                                      [c.id]: !prev[c.id],
+                                    }))
+                                  }
+                                >
+                                  <SlidersHorizontal size={12} />
+                                  <span>Configuración avanzada</span>
+                                  {advancedOpenIds[c.id] ? (
+                                    <ChevronDown size={13} />
+                                  ) : (
+                                    <ChevronRight size={13} />
+                                  )}
+                                </button>
+                                {advancedOpenIds[c.id] && (
+                                  <div className="kubo-advanced-content">
+                                    <div className="kubo-connector-mode-switch">
+                                      <button
+                                        type="button"
+                                        className={`kubo-mode-chip ${
+                                          draft.mcpTransport === 'stdio' ? 'is-active' : ''
+                                        }`}
+                                        onClick={() =>
+                                          updateDraft(
+                                            c.id,
+                                            {
+                                              mode: 'mcp',
+                                              mcpTransport: 'stdio',
+                                              mcpCommand: 'npx',
+                                              mcpArgsText:
+                                                '-y mcp-remote https://mcp.canva.com/mcp',
+                                            },
+                                            c
+                                          )
+                                        }
+                                      >
+                                        Login en navegador (mcp-remote)
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={`kubo-mode-chip ${
+                                          draft.mcpTransport === 'http' ? 'is-active' : ''
+                                        }`}
+                                        onClick={() =>
+                                          updateDraft(
+                                            c.id,
+                                            {
+                                              mode: 'mcp',
+                                              mcpTransport: 'http',
+                                              mcpUrl: draft.mcpUrl || 'https://mcp.canva.com/mcp',
+                                            },
+                                            c
+                                          )
+                                        }
+                                      >
+                                        Streamable HTTP
+                                      </button>
+                                    </div>
+
+                                    {draft.mcpTransport === 'http' && (
+                                      <div className="kubo-custom-mcp-grid">
+                                        <label className="field-group">
+                                          <span>Endpoint MCP</span>
+                                          <input
+                                            type="url"
+                                            value={draft.mcpUrl}
+                                            onChange={(e) =>
+                                              updateDraft(c.id, { mcpUrl: e.target.value }, c)
+                                            }
+                                            placeholder="https://mcp.canva.com/mcp"
+                                          />
+                                        </label>
+                                        <label className="field-group">
+                                          <span>
+                                            Access Token{' '}
+                                            {c.mcp?.hasBearerToken
+                                              ? `(guardado: ${c.mcp.maskedBearerToken})`
+                                              : '(opcional)'}
+                                          </span>
+                                          <input
+                                            type="password"
+                                            value={draft.mcpBearer}
+                                            onChange={(e) =>
+                                              updateDraft(c.id, { mcpBearer: e.target.value }, c)
+                                            }
+                                            placeholder={
+                                              c.mcp?.hasBearerToken
+                                                ? 'Dejá vacío para conservar el actual'
+                                                : 'Token de Canva'
+                                            }
+                                          />
+                                        </label>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* --- GOOGLE WORKSPACE: Conexión rápida (1 minuto) + Modo avanzado --- */}
+                          {!c.isCustom && c.id === 'google-workspace' && (
+                            <div className="kubo-gws-easy-box">
+                              {draft.mode === 'easy' && (
+                                <>
+                                  <div className="kubo-quick-badge">Conexión rápida (1 minuto)</div>
+
+                                  <ol className="kubo-criollo-steps kubo-inline-steps">
+                                    <li>
+                                      Tocá <strong>Copiar código</strong> y abrí{' '}
+                                      <a
+                                        href="https://script.google.com"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="kubo-inline-link"
+                                      >
+                                        script.google.com
+                                      </a>{' '}
+                                      (<em>Nuevo proyecto</em>).
+                                    </li>
+                                    <li>
+                                      Pegá el código, tocá{' '}
+                                      <strong>
+                                        Implementar → Nueva implementación → Aplicación web
+                                      </strong>{' '}
+                                      (acceso: <em>Cualquier persona</em>) y copiá el enlace.
+                                    </li>
+                                    <li>
+                                      Pegá ese enlace abajo y tocá <strong>Guardar</strong>.
+                                    </li>
+                                  </ol>
+
+                                  <div className="kubo-gws-script-row">
+                                    <button
+                                      type="button"
+                                      className="inspect-btn"
+                                      onClick={() => void handleCopyAppsScript()}
+                                    >
+                                      {copiedScript ? <Check size={13} /> : <Copy size={13} />}
+                                      <span>
+                                        {copiedScript ? '¡Código copiado!' : 'Copiar código'}
+                                      </span>
+                                    </button>
+                                    <a
+                                      href="https://script.google.com"
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inspect-btn"
+                                    >
+                                      <ExternalLink size={13} />
+                                      <span>Abrir script.google.com</span>
+                                    </a>
+                                  </div>
+
                                   <label className="field-group">
                                     <span>
-                                      Access Token OAuth{' '}
-                                      {c.mcp?.hasBearerToken
-                                        ? `(guardado: ${c.mcp.maskedBearerToken})`
-                                        : '(opcional)'}
+                                      Enlace de tu puente de Google{' '}
+                                      {c.hasWebAppUrl ? `(guardado: ${c.maskedWebAppUrl})` : ''}
                                     </span>
                                     <input
                                       type="password"
-                                      value={draft.mcpBearer}
+                                      value={draft.webAppUrl}
                                       onChange={(e) =>
-                                        updateDraft(c.id, { mcpBearer: e.target.value }, c)
+                                        updateDraft(c.id, { webAppUrl: e.target.value }, c)
                                       }
                                       placeholder={
-                                        c.mcp?.hasBearerToken
-                                          ? 'Dejá vacío para conservar el actual'
-                                          : 'Bearer token de Canva'
+                                        c.hasWebAppUrl
+                                          ? 'Dejá vacío para mantener el enlace actual'
+                                          : 'Pegá acá el enlace que termina en /exec'
                                       }
                                     />
                                   </label>
-                                </div>
-                              ) : (
-                                <p className="kubo-connector-helper">
-                                  Al tocar <strong>Probar conexión</strong>,{' '}
-                                  <code>npx -y mcp-remote https://mcp.canva.com/mcp</code> abrirá tu
-                                  navegador para autorizar tu cuenta de Canva con OAuth oficial.
-                                </p>
+                                </>
                               )}
-                            </>
-                          )}
 
-                          {/* Campos Modo Fácil por conector */}
-                          {!c.isCustom && draft.mode === 'easy' && c.id === 'google-workspace' && (
-                            <div className="kubo-gws-easy-box">
-                              <div className="kubo-gws-script-row">
+                              {draft.mode === 'oauth' && (
+                                <div className="kubo-google-oauth-box">
+                                  <div className="kubo-google-oauth-primary">
+                                    {c.googleOAuth?.hasTokens ? (
+                                      <div className="kubo-google-connected-row">
+                                        <span className="kubo-google-account-pill">
+                                          <Check size={13} />
+                                          <span>
+                                            Conectado como{' '}
+                                            <strong>
+                                              {c.googleOAuth.connectedEmail ||
+                                                'tu cuenta de Google'}
+                                            </strong>
+                                          </span>
+                                        </span>
+                                        <button
+                                          type="button"
+                                          className="inspect-btn"
+                                          onClick={() => void handleStartGoogleOAuth(c)}
+                                          disabled={isBusy}
+                                        >
+                                          {isBusy ? (
+                                            <Loader2 size={13} className="spin" />
+                                          ) : (
+                                            <ExternalLink size={13} />
+                                          )}
+                                          <span>Cambiar cuenta</span>
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className="kubo-google-signin-btn"
+                                        onClick={() => void handleStartGoogleOAuth(c)}
+                                        disabled={isBusy}
+                                      >
+                                        {isBusy ? (
+                                          <Loader2 size={15} className="spin" />
+                                        ) : (
+                                          <svg
+                                            width="16"
+                                            height="16"
+                                            viewBox="0 0 24 24"
+                                            aria-hidden="true"
+                                          >
+                                            <path
+                                              fill="#4285F4"
+                                              d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3h3.88c2.27-2.09 3.54-5.17 3.54-8.87z"
+                                            />
+                                            <path
+                                              fill="#34A853"
+                                              d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.09A12 12 0 0 0 12 24z"
+                                            />
+                                            <path
+                                              fill="#FBBC05"
+                                              d="M5.28 14.29a7.2 7.2 0 0 1 0-4.58V6.62H1.29a12 12 0 0 0 0 10.76l3.99-3.09z"
+                                            />
+                                            <path
+                                              fill="#EA4335"
+                                              d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l3.99 3.09c.95-2.85 3.6-4.96 6.72-4.96z"
+                                            />
+                                          </svg>
+                                        )}
+                                        <span>
+                                          {isBusy
+                                            ? 'Esperando autorización...'
+                                            : 'Conectar con Google'}
+                                        </span>
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="kubo-criollo-guide">
+                                    <button
+                                      type="button"
+                                      className="kubo-criollo-guide-toggle"
+                                      onClick={() => setOauthCredsOpen((v) => !v)}
+                                    >
+                                      <KeyRound size={12} />
+                                      <span>
+                                        Credenciales OAuth{' '}
+                                        {c.googleOAuth?.hasClientId
+                                          ? `(configuradas: ${c.googleOAuth.maskedClientId})`
+                                          : '(solo la primera vez)'}
+                                      </span>
+                                      {oauthCredsOpen || !c.googleOAuth?.hasClientId ? (
+                                        <ChevronDown size={13} />
+                                      ) : (
+                                        <ChevronRight size={13} />
+                                      )}
+                                    </button>
+                                    {(oauthCredsOpen || !c.googleOAuth?.hasClientId) && (
+                                      <div className="kubo-google-oauth-creds">
+                                        <div className="kubo-custom-mcp-grid">
+                                          <label className="field-group">
+                                            <span>Google Client ID</span>
+                                            <input
+                                              type="text"
+                                              value={draft.googleClientId}
+                                              onChange={(e) =>
+                                                updateDraft(
+                                                  c.id,
+                                                  { googleClientId: e.target.value },
+                                                  c
+                                                )
+                                              }
+                                              placeholder={
+                                                c.googleOAuth?.hasClientId
+                                                  ? 'Dejá vacío para mantener el actual'
+                                                  : '123456-...apps.googleusercontent.com'
+                                              }
+                                            />
+                                          </label>
+                                          <label className="field-group">
+                                            <span>Client Secret (recomendado)</span>
+                                            <input
+                                              type="password"
+                                              value={draft.googleClientSecret}
+                                              onChange={(e) =>
+                                                updateDraft(
+                                                  c.id,
+                                                  { googleClientSecret: e.target.value },
+                                                  c
+                                                )
+                                              }
+                                              placeholder={
+                                                c.googleOAuth?.hasClientSecret
+                                                  ? 'Guardado (dejá vacío para conservar)'
+                                                  : 'GOCSPX-...'
+                                              }
+                                            />
+                                          </label>
+                                        </div>
+                                        <div className="kubo-oauth-uri-row">
+                                          <span>URI de redirección autorizada:</span>
+                                          <code>
+                                            {`${window.location.origin}/api/connectors/google-workspace/oauth/callback`}
+                                          </code>
+                                          <button
+                                            type="button"
+                                            className="kubo-studio-role-btn"
+                                            onClick={() => {
+                                              void navigator.clipboard.writeText(
+                                                `${window.location.origin}/api/connectors/google-workspace/oauth/callback`
+                                              );
+                                              setCopiedCallbackUri(true);
+                                              window.setTimeout(
+                                                () => setCopiedCallbackUri(false),
+                                                2200
+                                              );
+                                            }}
+                                          >
+                                            {copiedCallbackUri ? (
+                                              <Check size={11} />
+                                            ) : (
+                                              <Copy size={11} />
+                                            )}
+                                            <span>{copiedCallbackUri ? 'Copiada' : 'Copiar'}</span>
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Selector discreto Modo avanzado para Google Workspace */}
+                              <div className="kubo-criollo-guide kubo-advanced-box">
                                 <button
                                   type="button"
-                                  className="inspect-btn"
-                                  onClick={() => void handleCopyAppsScript()}
+                                  className="kubo-criollo-guide-toggle"
+                                  onClick={() =>
+                                    setAdvancedOpenIds((prev) => ({
+                                      ...prev,
+                                      [c.id]: !prev[c.id],
+                                    }))
+                                  }
                                 >
-                                  {copiedScript ? <Check size={13} /> : <Copy size={13} />}
-                                  <span>
-                                    {copiedScript
-                                      ? '¡Código copiado al portapapeles!'
-                                      : '1. Copiar código Apps Script'}
-                                  </span>
+                                  <SlidersHorizontal size={12} />
+                                  <span>Modo avanzado</span>
+                                  {advancedOpenIds[c.id] || draft.mode !== 'easy' ? (
+                                    <ChevronDown size={13} />
+                                  ) : (
+                                    <ChevronRight size={13} />
+                                  )}
                                 </button>
-                                <a
-                                  href="https://script.google.com"
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inspect-btn"
-                                >
-                                  <ExternalLink size={13} />
-                                  <span>2. Abrir script.google.com</span>
-                                </a>
+                                {(advancedOpenIds[c.id] || draft.mode !== 'easy') && (
+                                  <div className="kubo-advanced-content">
+                                    <div className="kubo-connector-mode-switch">
+                                      <button
+                                        type="button"
+                                        className={`kubo-mode-chip ${
+                                          draft.mode === 'easy' ? 'is-active' : ''
+                                        }`}
+                                        onClick={() => updateDraft(c.id, { mode: 'easy' }, c)}
+                                      >
+                                        Conexión rápida (1 minuto)
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={`kubo-mode-chip ${
+                                          draft.mode === 'oauth' ? 'is-active' : ''
+                                        }`}
+                                        onClick={() => updateDraft(c.id, { mode: 'oauth' }, c)}
+                                      >
+                                        Google OAuth
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={`kubo-mode-chip ${
+                                          draft.mode === 'mcp' ? 'is-active' : ''
+                                        }`}
+                                        onClick={() => updateDraft(c.id, { mode: 'mcp' }, c)}
+                                      >
+                                        MCP
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
                               </div>
-
-                              <label className="field-group">
-                                <span>
-                                  3. Pegá la URL de Aplicación Web (/exec){' '}
-                                  {c.hasWebAppUrl ? `(guardada: ${c.maskedWebAppUrl})` : ''}
-                                </span>
-                                <input
-                                  type="password"
-                                  value={draft.webAppUrl}
-                                  onChange={(e) =>
-                                    updateDraft(c.id, { webAppUrl: e.target.value }, c)
-                                  }
-                                  placeholder={
-                                    c.hasWebAppUrl
-                                      ? 'Dejá vacío para mantener la URL actual'
-                                      : 'https://script.google.com/macros/s/AKfycb.../exec'
-                                  }
-                                />
-                              </label>
                             </div>
                           )}
 
+                          {/* --- NOTION, TODOIST, GITHUB --- */}
                           {!c.isCustom &&
                             draft.mode === 'easy' &&
                             (c.id === 'notion' || c.id === 'todoist' || c.id === 'github') && (
-                              <label className="field-group">
-                                <span>
-                                  {c.id === 'notion'
-                                    ? 'Notion Integration Token'
-                                    : c.id === 'todoist'
-                                      ? 'Todoist API Token'
-                                      : 'GitHub Personal Access Token (PAT)'}{' '}
-                                  {c.hasApiToken ? `(guardado: ${c.maskedApiToken})` : ''}
-                                </span>
-                                <input
-                                  type="password"
-                                  value={draft.apiToken}
-                                  onChange={(e) =>
-                                    updateDraft(c.id, { apiToken: e.target.value }, c)
-                                  }
-                                  placeholder={
-                                    c.hasApiToken
-                                      ? 'Dejá vacío para conservar el token actual'
-                                      : c.id === 'notion'
-                                        ? 'ntn_... o secret_...'
-                                        : c.id === 'github'
-                                          ? 'ghp_... o github_pat_...'
-                                          : 'Pegá tu API Token'
-                                  }
-                                />
-                              </label>
+                              <div className="kubo-gws-easy-box">
+                                {c.id === 'notion' && (
+                                  <ol className="kubo-criollo-steps kubo-inline-steps">
+                                    <li>
+                                      Entrá a{' '}
+                                      <a
+                                        href="https://www.notion.so/profile/integrations"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="kubo-inline-link"
+                                      >
+                                        notion.so/profile/integrations
+                                      </a>{' '}
+                                      y creá una clave nueva llamada <strong>Kubi</strong>.
+                                    </li>
+                                    <li>Copiá la clave y pegala abajo.</li>
+                                    <li>
+                                      Abrí la página de Notion que quieras usar, tocá{' '}
+                                      <strong>••• → Conexiones</strong> y elegí{' '}
+                                      <strong>Kubi</strong>.
+                                    </li>
+                                  </ol>
+                                )}
+
+                                {c.id === 'todoist' && (
+                                  <ol className="kubo-criollo-steps kubo-inline-steps">
+                                    <li>
+                                      En Todoist abrí{' '}
+                                      <strong>Configuración → Integraciones → Desarrollador</strong>{' '}
+                                      y copiá tu clave.
+                                    </li>
+                                    <li>
+                                      Pegala abajo y tocá <strong>Conectar y guardar</strong>.
+                                    </li>
+                                  </ol>
+                                )}
+
+                                {c.id === 'github' && (
+                                  <ol className="kubo-criollo-steps kubo-inline-steps">
+                                    <li>
+                                      Entrá a{' '}
+                                      <a
+                                        href="https://github.com/settings/tokens"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="kubo-inline-link"
+                                      >
+                                        github.com/settings/tokens
+                                      </a>{' '}
+                                      y generá una clave nueva.
+                                    </li>
+                                    <li>
+                                      Pegala abajo y tocá <strong>Conectar y guardar</strong>.
+                                    </li>
+                                  </ol>
+                                )}
+
+                                <label className="field-group">
+                                  <span>
+                                    {c.id === 'notion'
+                                      ? 'Clave secreta de Notion'
+                                      : c.id === 'todoist'
+                                        ? 'Clave de acceso de Todoist'
+                                        : 'Clave de acceso de GitHub'}{' '}
+                                    {c.hasApiToken ? `(guardada: ${c.maskedApiToken})` : ''}
+                                  </span>
+                                  <input
+                                    type="password"
+                                    value={draft.apiToken}
+                                    onChange={(e) =>
+                                      updateDraft(c.id, { apiToken: e.target.value }, c)
+                                    }
+                                    placeholder={
+                                      c.hasApiToken
+                                        ? 'Dejá vacío para conservar tu clave actual'
+                                        : c.id === 'notion'
+                                          ? 'Pegá tu clave secreta de Notion'
+                                          : c.id === 'github'
+                                            ? 'Pegá tu clave de acceso de GitHub'
+                                            : 'Pegá tu clave de acceso de Todoist'
+                                    }
+                                  />
+                                </label>
+                              </div>
                             )}
 
+                          {/* --- OBSIDIAN & NOTEBOOKLM --- */}
                           {!c.isCustom &&
                             draft.mode === 'easy' &&
                             (c.id === 'obsidian' || c.id === 'notebooklm') && (
                               <label className="field-group">
                                 <span>
                                   {c.id === 'obsidian'
-                                    ? 'Ruta local de tu Vault de Obsidian'
-                                    : 'Carpeta local o Google Drive con fuentes de NotebookLM'}
+                                    ? 'Carpeta de tus notas de Obsidian'
+                                    : 'Carpeta de tus apuntes (local o Google Drive)'}
                                 </span>
                                 <input
                                   type="text"
@@ -991,12 +1464,16 @@ export function ApiKeyModal({
                                   onChange={(e) =>
                                     updateDraft(c.id, { localPath: e.target.value }, c)
                                   }
-                                  placeholder="Ej. C:\Users\TuNombre\Documents\Notas"
+                                  placeholder={
+                                    c.id === 'obsidian'
+                                      ? 'Ej. C:\\Users\\TuNombre\\Documents\\MisNotas'
+                                      : 'Ej. C:\\Users\\TuNombre\\Google Drive\\NotebookLM'
+                                  }
                                 />
                               </label>
                             )}
 
-                          {/* Campos Modo MCP genérico (cuando se elige Modo MCP o es un MCP personalizado) */}
+                          {/* Campos Modo MCP genérico (cuando se elige MCP en avanzado o es app personalizada) */}
                           {(c.isCustom || (draft.mode === 'mcp' && c.id !== 'canva')) && (
                             <div className="kubo-mcp-fields-stack">
                               <div className="kubo-custom-mcp-grid">
@@ -1012,14 +1489,14 @@ export function ApiKeyModal({
                                       )
                                     }
                                   >
-                                    <option value="http">Streamable HTTP / SSE</option>
-                                    <option value="stdio">Local stdio (npx / uvx / node)</option>
+                                    <option value="http">Remoto (HTTP)</option>
+                                    <option value="stdio">Local (comando)</option>
                                   </select>
                                 </label>
 
                                 {draft.mcpTransport === 'http' ? (
                                   <label className="field-group">
-                                    <span>URL del Servidor MCP</span>
+                                    <span>URL del servidor</span>
                                     <input
                                       type="url"
                                       value={draft.mcpUrl}
@@ -1047,9 +1524,9 @@ export function ApiKeyModal({
                               {draft.mcpTransport === 'http' ? (
                                 <label className="field-group">
                                   <span>
-                                    Bearer Token{' '}
+                                    Clave de acceso{' '}
                                     {c.mcp?.hasBearerToken
-                                      ? `(guardado: ${c.mcp.maskedBearerToken})`
+                                      ? `(guardada: ${c.mcp.maskedBearerToken})`
                                       : '(opcional)'}
                                   </span>
                                   <input
@@ -1058,7 +1535,7 @@ export function ApiKeyModal({
                                     onChange={(e) =>
                                       updateDraft(c.id, { mcpBearer: e.target.value }, c)
                                     }
-                                    placeholder="Token opcional"
+                                    placeholder="Clave opcional"
                                   />
                                 </label>
                               ) : (
@@ -1077,30 +1554,86 @@ export function ApiKeyModal({
                             </div>
                           )}
 
-                          {/* Guía desplegable de 3 pasos en criollo */}
-                          <div className="kubo-criollo-guide">
-                            <button
-                              type="button"
-                              className="kubo-criollo-guide-toggle"
-                              onClick={() =>
-                                setGuideOpenIds((prev) => ({
-                                  ...prev,
-                                  [c.id]: !prev[c.id],
-                                }))
-                              }
-                            >
-                              <HelpCircle size={13} />
-                              <span>Cómo conectarlo en 3 pasos simples</span>
-                              {guideOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                            </button>
-                            {guideOpen && (
-                              <ol className="kubo-criollo-steps">
-                                {c.stepsCriollo.map((step, idx) => (
-                                  <li key={idx}>{step}</li>
-                                ))}
-                              </ol>
+                          {/* Configuración avanzada discreta para Notion, NotebookLM, Todoist, GitHub, YouTube */}
+                          {c.supportsMcpOverride &&
+                            !c.isCustom &&
+                            c.id !== 'canva' &&
+                            c.id !== 'google-workspace' && (
+                              <div className="kubo-criollo-guide kubo-advanced-box">
+                                <button
+                                  type="button"
+                                  className="kubo-criollo-guide-toggle"
+                                  onClick={() =>
+                                    setAdvancedOpenIds((prev) => ({
+                                      ...prev,
+                                      [c.id]: !prev[c.id],
+                                    }))
+                                  }
+                                >
+                                  <SlidersHorizontal size={12} />
+                                  <span>Configuración avanzada</span>
+                                  {advancedOpenIds[c.id] || draft.mode === 'mcp' ? (
+                                    <ChevronDown size={13} />
+                                  ) : (
+                                    <ChevronRight size={13} />
+                                  )}
+                                </button>
+                                {(advancedOpenIds[c.id] || draft.mode === 'mcp') && (
+                                  <div className="kubo-advanced-content">
+                                    <div className="kubo-connector-mode-switch">
+                                      <button
+                                        type="button"
+                                        className={`kubo-mode-chip ${
+                                          draft.mode === 'easy' ? 'is-active' : ''
+                                        }`}
+                                        onClick={() => updateDraft(c.id, { mode: 'easy' }, c)}
+                                      >
+                                        Conexión simple
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={`kubo-mode-chip ${
+                                          draft.mode === 'mcp' ? 'is-active' : ''
+                                        }`}
+                                        onClick={() => updateDraft(c.id, { mode: 'mcp' }, c)}
+                                      >
+                                        Servidor MCP
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
                             )}
-                          </div>
+
+                          {/* Guía desplegable para conectores sin pasos inline */}
+                          {(c.isCustom ||
+                            c.id === 'obsidian' ||
+                            c.id === 'notebooklm' ||
+                            c.id === 'youtube') && (
+                            <div className="kubo-criollo-guide">
+                              <button
+                                type="button"
+                                className="kubo-criollo-guide-toggle"
+                                onClick={() =>
+                                  setGuideOpenIds((prev) => ({
+                                    ...prev,
+                                    [c.id]: !prev[c.id],
+                                  }))
+                                }
+                              >
+                                <HelpCircle size={13} />
+                                <span>Cómo conectarlo paso a paso</span>
+                                {guideOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                              </button>
+                              {guideOpen && (
+                                <ol className="kubo-criollo-steps">
+                                  {c.stepsCriollo.map((step, idx) => (
+                                    <li key={idx}>{step}</li>
+                                  ))}
+                                </ol>
+                              )}
+                            </div>
+                          )}
 
                           {notice && (
                             <div

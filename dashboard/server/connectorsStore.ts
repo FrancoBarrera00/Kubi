@@ -26,7 +26,7 @@ export interface PublicConnectorStatus {
   supportsMcpOverride: boolean;
   defaultMcpUrl?: string;
   defaultMcpStdioHint?: string;
-  stepsCriollo: [string, string, string];
+  stepsCriollo: string[];
   hasAppsScriptTemplate?: boolean;
   /** Indicadores seguros sin exponer secretos en texto plano */
   hasApiToken: boolean;
@@ -34,6 +34,14 @@ export interface PublicConnectorStatus {
   hasWebAppUrl: boolean;
   maskedWebAppUrl?: string;
   sharedSecretPreview?: string;
+  googleOAuth?: {
+    hasClientId: boolean;
+    maskedClientId?: string;
+    hasClientSecret: boolean;
+    fromEnv: boolean;
+    connectedEmail?: string;
+    hasTokens: boolean;
+  };
   localPath?: string;
   mcp?: {
     transport: 'stdio' | 'http';
@@ -109,6 +117,9 @@ export function isConnectorConfigured(
 
   switch (entry.id) {
     case 'google-workspace':
+      if (entry.mode === 'oauth') {
+        return Boolean(entry.googleOAuth?.accessToken || entry.googleOAuth?.refreshToken);
+      }
       return Boolean(entry.webAppUrl?.trim());
     case 'notion':
     case 'todoist':
@@ -198,6 +209,26 @@ export async function listPublicConnectorsStatus(
         meta.id === 'google-workspace'
           ? maskSecret(entry?.sharedSecret || defaultBridgeSecret)
           : undefined,
+      googleOAuth:
+        meta.id === 'google-workspace'
+          ? (() => {
+              const envId = (process.env.GOOGLE_OAUTH_CLIENT_ID ?? '').trim();
+              const envSecret = (process.env.GOOGLE_OAUTH_CLIENT_SECRET ?? '').trim();
+              const storedId = (entry?.googleOAuth?.clientId ?? '').trim();
+              const storedSecret = (entry?.googleOAuth?.clientSecret ?? '').trim();
+              const effectiveId = storedId || envId;
+              return {
+                hasClientId: Boolean(effectiveId),
+                maskedClientId: maskSecret(effectiveId),
+                hasClientSecret: Boolean(storedSecret || envSecret),
+                fromEnv: !storedId && Boolean(envId),
+                connectedEmail: entry?.googleOAuth?.email,
+                hasTokens: Boolean(
+                  entry?.googleOAuth?.accessToken || entry?.googleOAuth?.refreshToken
+                ),
+              };
+            })()
+          : undefined,
       localPath: entry?.localPath,
       mcp: entry?.mcp
         ? {
@@ -274,9 +305,11 @@ export function mergeConnectorUpdate(
   const mode: ConnectorSetupMode =
     patch.mode === 'mcp' || isCustom
       ? 'mcp'
-      : patch.mode === 'easy'
-        ? 'easy'
-        : existing?.mode ?? meta?.defaultMode ?? 'easy';
+      : patch.mode === 'oauth'
+        ? 'oauth'
+        : patch.mode === 'easy'
+          ? 'easy'
+          : existing?.mode ?? meta?.defaultMode ?? 'easy';
 
   const enabled =
     typeof patch.enabled === 'boolean'
@@ -345,6 +378,18 @@ export function mergeConnectorUpdate(
     };
   }
 
+  let nextGoogleOAuth = existing?.googleOAuth;
+  if (clearSecrets) {
+    nextGoogleOAuth = undefined;
+  } else if (patch.googleOAuth && typeof patch.googleOAuth === 'object') {
+    const rawOAuth = patch.googleOAuth as Record<string, unknown>;
+    nextGoogleOAuth = {
+      ...(existing?.googleOAuth ?? {}),
+      clientId: resolveSecretField(rawOAuth.clientId, existing?.googleOAuth?.clientId),
+      clientSecret: resolveSecretField(rawOAuth.clientSecret, existing?.googleOAuth?.clientSecret),
+    };
+  }
+
   return {
     id,
     name:
@@ -357,6 +402,7 @@ export function mergeConnectorUpdate(
     apiToken: resolveSecretField(patch.apiToken, existing?.apiToken),
     webAppUrl: resolveSecretField(patch.webAppUrl, existing?.webAppUrl),
     sharedSecret: resolveSecretField(patch.sharedSecret, existing?.sharedSecret),
+    ...(nextGoogleOAuth ? { googleOAuth: nextGoogleOAuth } : {}),
     localPath:
       typeof patch.localPath === 'string'
         ? patch.localPath.trim() || undefined

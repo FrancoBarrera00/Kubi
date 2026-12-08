@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { StoredConnectorEntry } from './connectorsCatalog';
+import { getValidGoogleAccessToken } from './googleOAuth';
 import { youtubeResearch } from './tools/localSystem';
 
 export interface DirectConnectorToolSpec {
@@ -73,31 +74,364 @@ async function callGoogleAppsScriptBridge(
 ): Promise<Record<string, unknown>> {
   const url = (entry.webAppUrl ?? '').trim();
   if (!url) throw new Error('Falta configurar la URL de Google Apps Script Web App.');
-  const res = await fetch(url, {
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    return {
+      ok: false,
+      error: 'La URL pegada no es válida. Debe empezar con https://script.google.com/macros/s/.../exec',
+    };
+  }
+
+  if (parsedUrl.pathname.endsWith('/dev')) {
+    return {
+      ok: false,
+      error:
+        'Pegaste la URL de prueba (/dev). En script.google.com usá "Implementar → Nueva implementación → Aplicación web" y copiá la URL terminada en /exec.',
+    };
+  }
+
+  const payloadBody = JSON.stringify({
+    secret: (entry.sharedSecret ?? '').trim(),
+    action,
+    args,
+  });
+
+  // Google Apps Script responde 302 hacia script.googleusercontent.com/macros/echo?...
+  // Seguimos el redirect manualmente para detectar si redirige a accounts.google.com (permisos).
+  let res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    redirect: 'follow',
-    body: JSON.stringify({
-      secret: (entry.sharedSecret ?? '').trim(),
-      action,
-      args,
-    }),
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'manual',
+    body: payloadBody,
     signal: AbortSignal.timeout(15000),
   });
+
+  for (let hop = 0; hop < 4 && res.status >= 300 && res.status < 400; hop += 1) {
+    const location = res.headers.get('location') ?? '';
+    if (!location) break;
+    const nextUrl = new URL(location, res.url || url).toString();
+    if (/accounts\.google\.com/i.test(nextUrl)) {
+      return {
+        ok: false,
+        error:
+          'Google pidió iniciar sesión al abrir la URL. En script.google.com → "Implementar → Gestionar implementaciones → Editar", cambiá "Quién tiene acceso" a "Cualquier persona" (no "Solo yo" ni solo tu organización) y guardá una nueva versión.',
+      };
+    }
+    res = await fetch(nextUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15000),
+    });
+  }
+
   const text = await res.text();
   try {
     return JSON.parse(text) as Record<string, unknown>;
   } catch {
+    const cleanSnippet = text
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 220);
+
+    if (/Script function not found:\s*doPost/i.test(cleanSnippet) || /no se encontr[oó] la funci[oó]n.*doPost/i.test(cleanSnippet)) {
+      return {
+        ok: false,
+        error:
+          'Tu implementación en script.google.com no tiene la función doPost. Guardá el código (Ctrl+S) y creá una "Nueva implementación" para actualizar el enlace /exec.',
+      };
+    }
+    if (/Authorization is required|Se requiere autorizaci[oó]n|permiso/i.test(cleanSnippet)) {
+      return {
+        ok: false,
+        error:
+          'Falta autorizar los permisos de Calendar/Gmail/Drive en Google Apps Script. Volvé a implementar como "Nueva implementación" y aceptá los permisos en la ventana de Google.',
+      };
+    }
+    if (/accounts\.google\.com|Sign in|Iniciar sesi[oó]n/i.test(text)) {
+      return {
+        ok: false,
+        error:
+          'Google redirigió al login. Verificá que "Quién tiene acceso" esté exactamente en "Cualquier persona" (y que tu cuenta no sea de una empresa/escuela que bloquee Apps Script públicos).',
+      };
+    }
+
     return {
       ok: false,
-      error: `Respuesta no válida desde Google Apps Script (HTTP ${res.status}). Verificá haber implementado como Aplicación Web con acceso "Cualquier persona".`,
+      error: `Google Apps Script devolvió HTML en lugar de JSON (HTTP ${res.status}): ${cleanSnippet || 'sin detalle'}. Verificá que la URL termine en /exec y tenga "Nueva implementación" tras guardar el código.`,
     };
   }
 }
 
+function encodeRawRfc2822Email(to: string, subject: string, body: string): string {
+  const utf8Subject = `=?UTF-8?B?${Buffer.from(subject, 'utf-8').toString('base64')}?=`;
+  const raw = [
+    `To: ${to}`,
+    `Subject: ${utf8Subject}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset="UTF-8"',
+    '',
+    body,
+  ].join('\r\n');
+  return Buffer.from(raw, 'utf-8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+async function callGoogleRestApi(
+  repoRoot: string,
+  entry: StoredConnectorEntry,
+  action: string,
+  args: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const { accessToken, email } = await getValidGoogleAccessToken(repoRoot, entry);
+  const authHeaders = {
+    Authorization: `Bearer ${accessToken}`,
+    'Content-Type': 'application/json',
+  };
+
+  if (action === 'ping') {
+    const res = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: `Google OAuth devolvió HTTP ${res.status}. Reconectá tu cuenta.`,
+      };
+    }
+    return {
+      ok: true,
+      email: typeof data.email === 'string' ? data.email : email || 'Cuenta Google conectada',
+      services: ['Calendar', 'Gmail', 'Drive'],
+    };
+  }
+
+  // --- GOOGLE CALENDAR v3 ---
+  if (action === 'calendar_list_events') {
+    const days = Math.min(30, Math.max(1, Number(args.daysAhead ?? 7)));
+    const now = typeof args.startIso === 'string' && args.startIso ? new Date(args.startIso) : new Date();
+    const end = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+    const params = new URLSearchParams({
+      timeMin: now.toISOString(),
+      timeMax: end.toISOString(),
+      singleEvents: 'true',
+      orderBy: 'startTime',
+      maxResults: '30',
+    });
+    const res = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params.toString()}`,
+      { headers: authHeaders, signal: AbortSignal.timeout(12000) }
+    );
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      return { ok: false, error: `Calendar API HTTP ${res.status}: ${JSON.stringify(data.error ?? data).slice(0, 200)}` };
+    }
+    const items = Array.isArray(data.items)
+      ? (data.items as Array<Record<string, unknown>>).map((ev) => ({
+          id: ev.id,
+          title: ev.summary ?? '(Sin título)',
+          start: (ev.start as Record<string, unknown> | undefined)?.dateTime ?? (ev.start as Record<string, unknown> | undefined)?.date,
+          end: (ev.end as Record<string, unknown> | undefined)?.dateTime ?? (ev.end as Record<string, unknown> | undefined)?.date,
+          location: ev.location ?? '',
+          description: typeof ev.description === 'string' ? ev.description.slice(0, 300) : '',
+          htmlLink: ev.htmlLink,
+        }))
+      : [];
+    return { ok: true, events: items };
+  }
+
+  if (action === 'calendar_create_event') {
+    const start = new Date(String(args.startIso ?? ''));
+    const end =
+      typeof args.endIso === 'string' && args.endIso
+        ? new Date(args.endIso)
+        : new Date(start.getTime() + 60 * 60 * 1000);
+    const res = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        summary: String(args.title ?? 'Evento Kubi'),
+        description: typeof args.description === 'string' ? args.description : '',
+        location: typeof args.location === 'string' ? args.location : '',
+        start: { dateTime: start.toISOString() },
+        end: { dateTime: end.toISOString() },
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      return { ok: false, error: `Calendar API HTTP ${res.status}: ${JSON.stringify(data.error ?? data).slice(0, 200)}` };
+    }
+    return {
+      ok: true,
+      eventId: data.id,
+      title: data.summary,
+      htmlLink: data.htmlLink,
+      start: start.toISOString(),
+      end: end.toISOString(),
+    };
+  }
+
+  // --- GMAIL v1 ---
+  if (action === 'gmail_list_messages') {
+    const q = String(args.query ?? 'in:inbox');
+    const max = Math.min(20, Math.max(1, Number(args.maxResults ?? 10)));
+    const listUrl = `https://gmail.googleapis.com/gmail/v1/users/me/threads?q=${encodeURIComponent(q)}&maxResults=${max}`;
+    const listRes = await fetch(listUrl, { headers: authHeaders, signal: AbortSignal.timeout(12000) });
+    const listData = (await listRes.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!listRes.ok) {
+      return { ok: false, error: `Gmail API HTTP ${listRes.status}: ${JSON.stringify(listData.error ?? listData).slice(0, 200)}` };
+    }
+    const threads = Array.isArray(listData.threads)
+      ? (listData.threads as Array<{ id?: string }>).slice(0, max)
+      : [];
+
+    const messages = await Promise.all(
+      threads.map(async (th) => {
+        if (!th.id) return null;
+        try {
+          const r = await fetch(
+            `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(th.id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`,
+            { headers: authHeaders, signal: AbortSignal.timeout(8000) }
+          );
+          if (!r.ok) return null;
+          const d = (await r.json()) as {
+            id?: string;
+            messages?: Array<{
+              labelIds?: string[];
+              snippet?: string;
+              payload?: { headers?: Array<{ name?: string; value?: string }> };
+            }>;
+          };
+          const lastMsg = d.messages?.[d.messages.length - 1];
+          const hdrs = lastMsg?.payload?.headers ?? [];
+          const getH = (n: string) =>
+            hdrs.find((h) => h.name?.toLowerCase() === n.toLowerCase())?.value ?? '';
+          const from = getH('From');
+          const subject = getH('Subject');
+          const snippet = lastMsg?.snippet ?? '';
+          const isPromoOrJunkCandidate =
+            /unsubscribe|desuscrib|promoci|oferta|newsletter|no-reply|noreply/i.test(
+              `${from} ${subject} ${snippet}`
+            ) || Boolean(lastMsg?.labelIds?.includes('CATEGORY_PROMOTIONS'));
+          return {
+            threadId: d.id,
+            subject,
+            from,
+            date: getH('Date'),
+            unread: Boolean(lastMsg?.labelIds?.includes('UNREAD')),
+            isPromoOrJunkCandidate,
+            snippet: snippet.slice(0, 240),
+          };
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    return { ok: true, messages: messages.filter(Boolean) };
+  }
+
+  if (action === 'gmail_create_draft') {
+    const raw = encodeRawRfc2822Email(
+      String(args.to ?? ''),
+      String(args.subject ?? ''),
+      String(args.body ?? '')
+    );
+    const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/drafts', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ message: { raw } }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) return { ok: false, error: `Gmail API HTTP ${res.status}` };
+    return { ok: true, draftId: data.id, to: args.to, subject: args.subject };
+  }
+
+  if (action === 'gmail_send_email') {
+    const raw = encodeRawRfc2822Email(
+      String(args.to ?? ''),
+      String(args.subject ?? ''),
+      String(args.body ?? '')
+    );
+    const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ raw }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) return { ok: false, error: `Gmail API HTTP ${res.status}` };
+    return { ok: true, messageId: data.id, sentTo: args.to, subject: args.subject };
+  }
+
+  if (action === 'gmail_archive_threads') {
+    const ids = Array.isArray(args.threadIds) ? args.threadIds.slice(0, 25) : [];
+    let archivedCount = 0;
+    for (const id of ids) {
+      const res = await fetch(
+        `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(String(id))}/modify`,
+        {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ removeLabelIds: ['INBOX'] }),
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+      if (res.ok) archivedCount += 1;
+    }
+    return { ok: true, archivedCount };
+  }
+
+  // --- GOOGLE DRIVE v3 ---
+  if (action === 'drive_search_files') {
+    const q = String(args.query ?? '').replace(/'/g, "\\'");
+    const expr = q ? `name contains '${q}' and trashed = false` : 'trashed = false';
+    const params = new URLSearchParams({
+      q: expr,
+      pageSize: '20',
+      fields: 'files(id,name,mimeType,webViewLink,modifiedTime)',
+      orderBy: 'modifiedTime desc',
+    });
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+      headers: authHeaders,
+      signal: AbortSignal.timeout(12000),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) return { ok: false, error: `Drive API HTTP ${res.status}` };
+    return { ok: true, files: Array.isArray(data.files) ? data.files : [] };
+  }
+
+  return { ok: false, error: `Acción no soportada: ${action}` };
+}
+
+async function callGoogleWorkspaceAction(
+  repoRoot: string,
+  entry: StoredConnectorEntry,
+  action: string,
+  args: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  if (entry.mode === 'oauth') {
+    return callGoogleRestApi(repoRoot, entry, action, args);
+  }
+  return callGoogleAppsScriptBridge(entry, action, args);
+}
+
 export async function testDirectConnectorConnection(
   id: string,
-  entry: StoredConnectorEntry
+  entry: StoredConnectorEntry,
+  repoRoot = ''
 ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
   const startedAt = Date.now();
   try {
@@ -114,10 +448,10 @@ export async function testDirectConnectorConnection(
     }
 
     if (id === 'google-workspace') {
-      const r = await callGoogleAppsScriptBridge(entry, 'ping', {});
+      const r = await callGoogleWorkspaceAction(repoRoot, entry, 'ping', {});
       const latencyMs = Date.now() - startedAt;
       if (!r.ok) {
-        return { ok: false, latencyMs, message: String(r.error ?? 'No se pudo conectar al puente.') };
+        return { ok: false, latencyMs, message: String(r.error ?? 'No se pudo conectar a Google.') };
       }
       return {
         ok: true,
@@ -229,11 +563,20 @@ export async function testDirectConnectorConnection(
 /**
  * Construye las herramientas nativas de Modo Fácil para los conectores configurados.
  */
-export function buildDirectConnectorTools(entry: StoredConnectorEntry): DirectConnectorToolSpec[] {
+export function buildDirectConnectorTools(
+  entry: StoredConnectorEntry,
+  repoRoot = ''
+): DirectConnectorToolSpec[] {
   const tools: DirectConnectorToolSpec[] = [];
 
-  // 1. GOOGLE WORKSPACE (Calendar, Gmail, Drive vía Apps Script Bridge)
-  if (entry.id === 'google-workspace' && entry.webAppUrl?.trim()) {
+  // 1. GOOGLE WORKSPACE (OAuth 1-clic oficial O puente Apps Script)
+  const hasGoogleReady =
+    entry.id === 'google-workspace' &&
+    (entry.mode === 'oauth'
+      ? Boolean(entry.googleOAuth?.accessToken || entry.googleOAuth?.refreshToken)
+      : Boolean(entry.webAppUrl?.trim()));
+
+  if (hasGoogleReady) {
     tools.push(
       {
         connectorId: 'google-workspace',
@@ -255,7 +598,7 @@ export function buildDirectConnectorTools(entry: StoredConnectorEntry): DirectCo
             },
           },
         },
-        execute: (args) => callGoogleAppsScriptBridge(entry, 'calendar_list_events', args),
+        execute: (args) => callGoogleWorkspaceAction(repoRoot, entry, 'calendar_list_events', args),
       },
       {
         connectorId: 'google-workspace',
@@ -291,7 +634,7 @@ export function buildDirectConnectorTools(entry: StoredConnectorEntry): DirectCo
             ...(args.description ? [`Notas: ${String(args.description)}`] : []),
           ],
         }),
-        execute: (args) => callGoogleAppsScriptBridge(entry, 'calendar_create_event', args),
+        execute: (args) => callGoogleWorkspaceAction(repoRoot, entry, 'calendar_create_event', args),
       },
       {
         connectorId: 'google-workspace',
@@ -311,7 +654,7 @@ export function buildDirectConnectorTools(entry: StoredConnectorEntry): DirectCo
             maxResults: { type: 'number', description: 'Cantidad máxima de hilos (1 a 25).' },
           },
         },
-        execute: (args) => callGoogleAppsScriptBridge(entry, 'gmail_list_messages', args),
+        execute: (args) => callGoogleWorkspaceAction(repoRoot, entry, 'gmail_list_messages', args),
       },
       {
         connectorId: 'google-workspace',
@@ -336,7 +679,7 @@ export function buildDirectConnectorTools(entry: StoredConnectorEntry): DirectCo
             `Vista previa: ${String(args.body ?? '').slice(0, 220)}`,
           ],
         }),
-        execute: (args) => callGoogleAppsScriptBridge(entry, 'gmail_create_draft', args),
+        execute: (args) => callGoogleWorkspaceAction(repoRoot, entry, 'gmail_create_draft', args),
       },
       {
         connectorId: 'google-workspace',
@@ -362,7 +705,7 @@ export function buildDirectConnectorTools(entry: StoredConnectorEntry): DirectCo
             `Mensaje: ${String(args.body ?? '').slice(0, 240)}`,
           ],
         }),
-        execute: (args) => callGoogleAppsScriptBridge(entry, 'gmail_send_email', args),
+        execute: (args) => callGoogleWorkspaceAction(repoRoot, entry, 'gmail_send_email', args),
       },
       {
         connectorId: 'google-workspace',
@@ -398,7 +741,7 @@ export function buildDirectConnectorTools(entry: StoredConnectorEntry): DirectCo
             ],
           };
         },
-        execute: (args) => callGoogleAppsScriptBridge(entry, 'gmail_archive_threads', args),
+        execute: (args) => callGoogleWorkspaceAction(repoRoot, entry, 'gmail_archive_threads', args),
       },
       {
         connectorId: 'google-workspace',
@@ -413,7 +756,7 @@ export function buildDirectConnectorTools(entry: StoredConnectorEntry): DirectCo
             query: { type: 'string', description: 'Término a buscar en el título del archivo.' },
           },
         },
-        execute: (args) => callGoogleAppsScriptBridge(entry, 'drive_search_files', args),
+        execute: (args) => callGoogleWorkspaceAction(repoRoot, entry, 'drive_search_files', args),
       }
     );
   }

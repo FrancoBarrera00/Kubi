@@ -26,6 +26,12 @@ import {
 } from './connectorsStore';
 import { testDirectConnectorConnection } from './directConnectors';
 import {
+  buildOAuthPopupResultHtml,
+  completeGoogleOAuthCallback,
+  resolveGoogleOAuthClientCreds,
+  startGoogleOAuthFlow,
+} from './googleOAuth';
+import {
   invalidateMcpSession,
   testMcpServerConnection,
 } from './mcpClient';
@@ -1831,8 +1837,86 @@ export async function handleChatApiRequest(
 
   // GET /api/connectors
   if (urlObj.pathname === '/api/connectors' && req.method === 'GET') {
+    const fileEnv = await readEnvFile(repoRoot);
+    if (!process.env.GOOGLE_OAUTH_CLIENT_ID && fileEnv.GOOGLE_OAUTH_CLIENT_ID) {
+      process.env.GOOGLE_OAUTH_CLIENT_ID = fileEnv.GOOGLE_OAUTH_CLIENT_ID;
+    }
+    if (!process.env.GOOGLE_OAUTH_CLIENT_SECRET && fileEnv.GOOGLE_OAUTH_CLIENT_SECRET) {
+      process.env.GOOGLE_OAUTH_CLIENT_SECRET = fileEnv.GOOGLE_OAUTH_CLIENT_SECRET;
+    }
     const status = await listPublicConnectorsStatus(repoRoot);
     sendJson(res, 200, { ok: true, connectors: status.connectors });
+    return true;
+  }
+
+  // POST /api/connectors/google-workspace/oauth/start (Inicia login OAuth 2.0 + PKCE en 1 clic)
+  if (urlObj.pathname === '/api/connectors/google-workspace/oauth/start' && req.method === 'POST') {
+    const fileEnv = await readEnvFile(repoRoot);
+    if (!process.env.GOOGLE_OAUTH_CLIENT_ID && fileEnv.GOOGLE_OAUTH_CLIENT_ID) {
+      process.env.GOOGLE_OAUTH_CLIENT_ID = fileEnv.GOOGLE_OAUTH_CLIENT_ID;
+    }
+    if (!process.env.GOOGLE_OAUTH_CLIENT_SECRET && fileEnv.GOOGLE_OAUTH_CLIENT_SECRET) {
+      process.env.GOOGLE_OAUTH_CLIENT_SECRET = fileEnv.GOOGLE_OAUTH_CLIENT_SECRET;
+    }
+
+    const body = await readJsonBody(req);
+    const store = await loadConnectorsStore(repoRoot);
+    const current = getEffectiveConnectorEntry('google-workspace', store);
+
+    const incomingId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+    const incomingSecret = typeof body.clientSecret === 'string' ? body.clientSecret.trim() : '';
+
+    if (incomingId || incomingSecret) {
+      store['google-workspace'] = mergeConnectorUpdate(current, 'google-workspace', {
+        mode: 'oauth',
+        enabled: current?.enabled ?? false,
+        googleOAuth: {
+          ...(incomingId ? { clientId: incomingId } : {}),
+          ...(incomingSecret ? { clientSecret: incomingSecret } : {}),
+        },
+      });
+      await saveConnectorsStore(repoRoot, store);
+    }
+
+    const effectiveEntry = store['google-workspace'] ?? current;
+    const creds = resolveGoogleOAuthClientCreds(effectiveEntry);
+    if (!creds.clientId) {
+      sendJson(res, 400, {
+        ok: false,
+        error:
+          'Cargá tu Google OAuth Client ID en "Credenciales OAuth" (una sola vez) o agregá GOOGLE_OAUTH_CLIENT_ID en .env.',
+      });
+      return true;
+    }
+
+    const flow = startGoogleOAuthFlow({
+      req,
+      clientId: creds.clientId,
+      clientSecret: creds.clientSecret || undefined,
+    });
+    sendJson(res, 200, { ok: true, authUrl: flow.authUrl, redirectUri: flow.redirectUri });
+    return true;
+  }
+
+  // GET /api/connectors/google-workspace/oauth/callback (Recibe autorización de Google y cierra el popup)
+  if (urlObj.pathname === '/api/connectors/google-workspace/oauth/callback' && req.method === 'GET') {
+    const errParam = urlObj.searchParams.get('error');
+    const code = urlObj.searchParams.get('code') ?? '';
+    const state = urlObj.searchParams.get('state') ?? '';
+
+    let outcome: { ok: boolean; email?: string; error?: string };
+    if (errParam) {
+      outcome = { ok: false, error: `Autorización cancelada o rechazada por Google (${errParam}).` };
+    } else if (!code || !state) {
+      outcome = { ok: false, error: 'Faltan parámetros de autorización de Google.' };
+    } else {
+      outcome = await completeGoogleOAuthCallback({ repoRoot, code, state });
+    }
+
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(buildOAuthPopupResultHtml(outcome));
     return true;
   }
 
@@ -1925,7 +2009,7 @@ export async function handleChatApiRequest(
       return true;
     }
 
-    const resDirect = await testDirectConnectorConnection(id, merged);
+    const resDirect = await testDirectConnectorConnection(id, merged, repoRoot);
     sendJson(res, 200, resDirect);
     return true;
   }
@@ -1934,6 +2018,7 @@ export async function handleChatApiRequest(
   if (
     urlObj.pathname.startsWith('/api/connectors/') &&
     !urlObj.pathname.endsWith('/test') &&
+    !urlObj.pathname.includes('/oauth/') &&
     urlObj.pathname !== '/api/connectors/google-workspace/script' &&
     (req.method === 'PUT' || req.method === 'DELETE')
   ) {

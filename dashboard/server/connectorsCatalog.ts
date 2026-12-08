@@ -1,5 +1,5 @@
 export type ConnectorTransportKind = 'stdio' | 'http';
-export type ConnectorSetupMode = 'easy' | 'mcp';
+export type ConnectorSetupMode = 'oauth' | 'easy' | 'mcp';
 
 export interface McpServerConnectionConfig {
   transport: ConnectorTransportKind;
@@ -11,6 +11,15 @@ export interface McpServerConnectionConfig {
   command?: string;
   args?: string[];
   env?: Record<string, string>;
+}
+
+export interface StoredGoogleOAuthConfig {
+  clientId?: string;
+  clientSecret?: string;
+  accessToken?: string;
+  refreshToken?: string;
+  expiresAt?: number;
+  email?: string;
 }
 
 export interface StoredConnectorEntry {
@@ -25,6 +34,8 @@ export interface StoredConnectorEntry {
   webAppUrl?: string;
   /** Clave compartida para autenticar con el puente de Google Apps Script */
   sharedSecret?: string;
+  /** OAuth 2.0 1-clic para Google Workspace (Calendar, Gmail, Drive) */
+  googleOAuth?: StoredGoogleOAuthConfig;
   /** Ruta local de carpeta para Obsidian Vault o fuentes de NotebookLM */
   localPath?: string;
   /** Configuración MCP (oficial, avanzado o personalizado) */
@@ -51,7 +62,7 @@ export interface CatalogConnectorMeta {
   defaultMcpUrl?: string;
   defaultMcpStdioHint?: string;
   easyFields: CatalogFieldSpec[];
-  stepsCriollo: [string, string, string];
+  stepsCriollo: string[];
   hasAppsScriptTemplate?: boolean;
 }
 
@@ -59,8 +70,8 @@ export const CATALOG_CONNECTORS: CatalogConnectorMeta[] = [
   {
     id: 'canva',
     name: 'Canva',
-    badge: 'MCP Oficial',
-    description: 'Creá, editá y exportá diseños directo desde el chat.',
+    badge: 'Diseños',
+    description: 'Creá y editá diseños directo desde el chat.',
     defaultEnabled: false,
     defaultMode: 'mcp',
     supportsMcpOverride: true,
@@ -74,30 +85,30 @@ export const CATALOG_CONNECTORS: CatalogConnectorMeta[] = [
       },
       {
         key: 'mcpBearer',
-        label: 'Token OAuth (opcional si usás login en navegador)',
-        placeholder: 'Pegá tu token Bearer de Canva',
+        label: 'Clave de acceso (opcional)',
+        placeholder: 'Pegá tu clave de acceso de Canva',
         secret: true,
       },
     ],
     stepsCriollo: [
-      'Elegí "Login OAuth en navegador" (o dejá https://mcp.canva.com/mcp con tu token).',
-      'Tocá "Probar conexión" y autorizá tu cuenta de Canva.',
-      'Tocá "Conectar y guardar" y listo.',
+      'Tocá "Conectar mi cuenta de Canva".',
+      'Iniciá sesión en la ventana que se abre y aceptá el permiso.',
+      'Volvé a Kubi y pedile a tu bot el diseño que quieras.',
     ],
   },
   {
     id: 'google-workspace',
     name: 'Google Workspace',
     badge: 'Calendar · Gmail · Drive',
-    description: 'Turnos en Calendar, correos en Gmail y archivos de Drive.',
+    description: 'Agendá eventos, revisá correos y buscá archivos.',
     defaultEnabled: false,
     defaultMode: 'easy',
     supportsMcpOverride: true,
     easyFields: [
       {
         key: 'webAppUrl',
-        label: 'URL de tu Google Apps Script (/exec)',
-        placeholder: 'https://script.google.com/macros/s/AKfycb.../exec',
+        label: 'Enlace de tu puente de Google (/exec)',
+        placeholder: 'Pegá acá el enlace que termina en /exec',
         secret: true,
       },
       {
@@ -108,9 +119,9 @@ export const CATALOG_CONNECTORS: CatalogConnectorMeta[] = [
       },
     ],
     stepsCriollo: [
-      'Tocá "Copiar código", abrí script.google.com → "Nuevo proyecto" y pegalo.',
-      'Tocá "Implementar → Nueva implementación → Aplicación web" (Acceso: Cualquier persona) y autorizá.',
-      'Copiá la URL terminada en /exec, pegala acá y probá la conexión.',
+      'Tocá "Copiar código" y abrí script.google.com (Nuevo proyecto).',
+      'Pegá el código, tocá Implementar → Nueva implementación → Aplicación web (acceso: Cualquier persona) y copiá el enlace.',
+      'Pegá ese enlace abajo y tocá "Guardar".',
     ],
     hasAppsScriptTemplate: true,
   },
@@ -118,50 +129,50 @@ export const CATALOG_CONNECTORS: CatalogConnectorMeta[] = [
     id: 'notion',
     name: 'Notion',
     badge: 'Notas y Tareas',
-    description: 'Buscá, leé y creá páginas o tareas en tu workspace.',
+    description: 'Buscá y creá notas o tareas en tus páginas.',
     defaultEnabled: false,
     defaultMode: 'easy',
     supportsMcpOverride: true,
     easyFields: [
       {
         key: 'apiToken',
-        label: 'Notion Integration Token',
+        label: 'Clave secreta de Notion',
         placeholder: 'ntn_... o secret_...',
         secret: true,
       },
     ],
     stepsCriollo: [
-      'Entrá a notion.so/profile/integrations y creá una integración llamada "Kubi".',
-      'Copiá el token (ntn_... o secret_...) y pegalo arriba.',
-      'En tus páginas de Notion, tocá "••• → Conexiones" y agregá "Kubi".',
+      'Entrá a notion.so/profile/integrations y creá una clave nueva llamada "Kubi".',
+      'Copiá la clave y pegala abajo.',
+      'Abrí la página de Notion que quieras usar, tocá "••• → Conexiones" y elegí "Kubi".',
     ],
   },
   {
     id: 'notebooklm',
     name: 'NotebookLM',
-    badge: 'Fuentes + MCP',
-    description: 'Consultá tus fuentes y resúmenes por carpeta o MCP.',
+    badge: 'Apuntes y Estudio',
+    description: 'Consultá tus apuntes y resúmenes de estudio.',
     defaultEnabled: false,
     defaultMode: 'easy',
     supportsMcpOverride: true,
     easyFields: [
       {
         key: 'localPath',
-        label: 'Carpeta local o Google Drive con tus fuentes',
-        placeholder: 'Ej. C:\\Users\\TuUsuario\\Google Drive\\NotebookLM',
+        label: 'Carpeta de tus apuntes (local o Google Drive)',
+        placeholder: 'Ej. C:\\Users\\TuNombre\\Google Drive\\NotebookLM',
       },
     ],
     stepsCriollo: [
-      'Modo Fácil: pegá la carpeta local o de Drive donde guardás tus fuentes (.md, .txt).',
-      'Modo MCP: cambiá a "Servidor MCP" si tenés un servidor de NotebookLM.',
-      'Tocá "Probar conexión" y guardá.',
+      'Elegí la carpeta de tu compu o Google Drive donde guardás tus apuntes.',
+      'Pegá la ruta abajo y tocá "Probar conexión".',
+      'Tocá "Conectar y guardar" y listo.',
     ],
   },
   {
     id: 'youtube',
     name: 'YouTube',
     badge: 'Integrado',
-    description: 'Buscá videos, nichos y transcripciones sin API Key.',
+    description: 'Buscá videos, temas y transcripciones sin configurar nada.',
     defaultEnabled: true,
     defaultMode: 'easy',
     supportsMcpOverride: true,
@@ -169,28 +180,27 @@ export const CATALOG_CONNECTORS: CatalogConnectorMeta[] = [
     stepsCriollo: [
       'Ya funciona de fábrica sin claves ni configuración.',
       'Pedile a cualquier Kubi investigar un tema o pasale un link de YouTube.',
-      'Opcional: pasalo a "Servidor MCP" si querés sumar otro MCP de YouTube.',
     ],
   },
   {
     id: 'obsidian',
     name: 'Obsidian',
     badge: 'Local · Sin clave',
-    description: 'Leé y creá notas Markdown directo en tu Vault local.',
+    description: 'Leé y guardá notas directo en tu carpeta de Obsidian.',
     defaultEnabled: false,
     defaultMode: 'easy',
     supportsMcpOverride: false,
     easyFields: [
       {
         key: 'localPath',
-        label: 'Ruta de tu Vault de Obsidian',
-        placeholder: 'Ej. C:\\Users\\TuUsuario\\Documents\\MiVault',
+        label: 'Carpeta de tus notas de Obsidian',
+        placeholder: 'Ej. C:\\Users\\TuNombre\\Documents\\MisNotas',
       },
     ],
     stepsCriollo: [
-      'Ubicá la carpeta de tu Vault de Obsidian en tu PC.',
-      'Pegá la ruta completa arriba.',
-      'Tocá "Probar conexión" para verificar tus notas y guardá.',
+      'Ubicá la carpeta de tus notas de Obsidian en tu compu.',
+      'Pegá la ruta completa abajo.',
+      'Tocá "Probar conexión" y guardá.',
     ],
   },
   {
@@ -204,15 +214,14 @@ export const CATALOG_CONNECTORS: CatalogConnectorMeta[] = [
     easyFields: [
       {
         key: 'apiToken',
-        label: 'Todoist API Token',
-        placeholder: 'Pegá tu token de Todoist',
+        label: 'Clave de acceso de Todoist',
+        placeholder: 'Pegá tu clave de Todoist',
         secret: true,
       },
     ],
     stepsCriollo: [
-      'En Todoist abrí Configuración → Integraciones → Desarrollador.',
-      'Copiá tu Token de API y pegalo arriba.',
-      'Tocá "Probar conexión" y guardá.',
+      'En Todoist abrí Configuración → Integraciones → Desarrollador y copiá tu clave.',
+      'Pegala abajo y tocá "Conectar y guardar".',
     ],
   },
   {
@@ -226,15 +235,14 @@ export const CATALOG_CONNECTORS: CatalogConnectorMeta[] = [
     easyFields: [
       {
         key: 'apiToken',
-        label: 'Personal Access Token (PAT)',
+        label: 'Clave de acceso de GitHub',
         placeholder: 'ghp_... o github_pat_...',
         secret: true,
       },
     ],
     stepsCriollo: [
-      'Entrá a github.com/settings/tokens y generá un Personal Access Token.',
-      'Pegalo en el campo de arriba.',
-      'Tocá "Probar conexión" y guardá.',
+      'Entrá a github.com/settings/tokens y generá una clave nueva.',
+      'Pegala abajo y tocá "Conectar y guardar".',
     ],
   },
 ];
