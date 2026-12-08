@@ -15,6 +15,7 @@ import {
   ExternalLink,
   HelpCircle,
   SlidersHorizontal,
+  Zap,
 } from 'lucide-react';
 import type { PublicConnectorStatus } from '../types';
 import { ConnectorIcon, getConnectorShortName } from './ConnectorIcon';
@@ -25,7 +26,9 @@ import {
   formatModelDisplayName,
   getStoredGeminiKey,
   getStoredGeminiModel,
+  getStoredQuotaSaver,
   saveStoredGeminiConfig,
+  saveStoredQuotaSaver,
 } from '../utils/geminiStorage';
 
 export type SettingsModalTab = 'gemini' | 'connectors';
@@ -90,6 +93,7 @@ export function ApiKeyModal({
   // --- Pestaña 1: Motor Gemini ---
   const [apiKey, setApiKey] = useState(() => getStoredGeminiKey());
   const [model, setModel] = useState(initialModel);
+  const [quotaSaver, setQuotaSaver] = useState(() => getStoredQuotaSaver());
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{
@@ -276,25 +280,30 @@ export function ApiKeyModal({
     setSaving(true);
     setError(null);
     try {
-      if (trimmedKey) {
-        saveStoredGeminiConfig(trimmedKey, selectedModel);
-        const res = await fetch('/api/config/key', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ apiKey: trimmedKey, model: selectedModel }),
-        });
-        const data = (await res.json()) as { ok?: boolean; model?: string; error?: string };
-        if (!res.ok) throw new Error(data.error || 'No se pudo guardar la clave.');
-        const finalModel = data.model || selectedModel;
-        saveStoredGeminiConfig(trimmedKey, finalModel);
-        onSaved(finalModel);
-      } else {
-        saveStoredGeminiConfig('', selectedModel);
-        onSaved(selectedModel);
-      }
+      saveStoredGeminiConfig(trimmedKey, selectedModel, quotaSaver);
+      const res = await fetch('/api/config/key', {
+        method: 'POST',
+        headers: buildGeminiHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          ...(trimmedKey ? { apiKey: trimmedKey } : {}),
+          model: selectedModel,
+          quotaSaver,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        model?: string;
+        quotaSaver?: boolean;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'No se pudo guardar la configuración.');
+      const finalModel = data.model || selectedModel;
+      const finalQuota = typeof data.quotaSaver === 'boolean' ? data.quotaSaver : quotaSaver;
+      saveStoredGeminiConfig(trimmedKey, finalModel, finalQuota);
+      onSaved(finalModel);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error guardando API Key.');
+      setError(err instanceof Error ? err.message : 'Error guardando configuración.');
     } finally {
       setSaving(false);
     }
@@ -711,6 +720,33 @@ export function ApiKeyModal({
                 ))}
               </select>
             </label>
+
+            <div className={`kubo-quota-saver-card ${quotaSaver ? 'is-enabled' : ''}`}>
+              <div className="kubo-quota-saver-copy">
+                <div className="kubo-quota-saver-title">
+                  <Zap size={14} />
+                  <span>Modo Ahorro de Cuota (Recomendado)</span>
+                </div>
+                <p className="kubo-quota-saver-desc">
+                  Usa Hydrogen para respuestas rápidas y carga apps solo cuando las pedís,
+                  triplicando tus preguntas gratis.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={quotaSaver}
+                aria-label="Modo Ahorro de Cuota (Recomendado)"
+                className={`kubo-quota-saver-switch ${quotaSaver ? 'is-on' : ''}`}
+                onClick={() => {
+                  const next = !quotaSaver;
+                  setQuotaSaver(next);
+                  saveStoredQuotaSaver(next);
+                }}
+              >
+                <span className="kubo-quota-saver-thumb" />
+              </button>
+            </div>
 
             {testResult && (
               <div className={testResult.ok ? 'config-ok-banner' : 'config-error-banner'}>

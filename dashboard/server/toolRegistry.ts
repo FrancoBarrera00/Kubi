@@ -220,105 +220,230 @@ const LEGACY_WORKSPACE_TOOL_SCHEMAS: Array<{
 }> = [
   {
     name: 'generar_excel_gastos',
-    description:
-      'Ejecuta generador_excel_gastos.py para crear el Panel de Gastos Mensual (.xlsx) con KPIs, fórmulas SUM/SUMIF y gráfico nativo en bots/raul/workspace/ y actualiza ultimo_balance.json.',
+    description: 'Genera el Panel de Gastos Mensual (.xlsx) con KPIs y gráfico en bots/raul/workspace/ y actualiza ultimo_balance.json.',
     statusLabel: '📊 Generando planilla Excel ejecutiva...',
     parameters: {
       type: 'object',
       properties: {
-        sueldo: {
-          type: 'number',
-          description: 'Sueldo neto mensual del usuario en pesos argentinos (ARS).',
-        },
-        mes: {
-          type: 'string',
-          description: 'Mes del panel en formato AAAA-MM (ej. 2026-12).',
-        },
+        sueldo: { type: 'number', description: 'Sueldo neto mensual en ARS.' },
+        mes: { type: 'string', description: 'Mes AAAA-MM (ej. 2026-12).' },
         gastos: {
           type: 'array',
-          description: 'Lista de gastos fijos y variables del mes.',
+          description: 'Lista de gastos del mes.',
           items: {
             type: 'object',
             properties: {
-              categoria: { type: 'string', description: 'Ej. Vivienda, Servicios, Supermercado' },
-              concepto: { type: 'string', description: 'Descripción corta del gasto' },
-              tipo: { type: 'string', description: 'Fijo o Variable' },
-              monto: { type: 'number', description: 'Monto numérico en ARS' },
-              fecha: { type: 'string', description: 'Fecha YYYY-MM-DD (opcional)' },
-              estado: { type: 'string', description: 'Pagado o Pendiente (opcional)' },
+              categoria: { type: 'string', description: 'Categoría del gasto.' },
+              concepto: { type: 'string', description: 'Descripción corta.' },
+              tipo: { type: 'string', description: 'Fijo o Variable.' },
+              monto: { type: 'number', description: 'Monto en ARS.' },
+              fecha: { type: 'string', description: 'Fecha YYYY-MM-DD (opcional).' },
+              estado: { type: 'string', description: 'Pagado o Pendiente (opcional).' },
             },
             required: ['categoria', 'concepto', 'tipo', 'monto'],
           },
         },
-        notify_to: {
-          type: 'string',
-          description: 'Opcional: slug del bot destinatario (ej. "jose") para animar transferencia.',
-        },
+        notify_to: { type: 'string', description: 'Slug destinatario opcional (ej. "jose").' },
       },
       required: ['sueldo', 'gastos'],
     },
   },
   {
     name: 'leer_balance_raul',
-    description:
-      'Lee bots/raul/workspace/ultimo_balance.json para conocer sueldo, gastos totales y sobrante mensual invertible.',
+    description: 'Lee bots/raul/workspace/ultimo_balance.json para obtener sueldo, gastos y sobrante invertible.',
     statusLabel: '📊 Leyendo último balance de Raúl...',
     parameters: { type: 'object', properties: {} },
   },
   {
     name: 'guardar_memoria',
-    description:
-      'Guarda una nueva preferencia, regla o aprendizaje útil en memoria.md del Kubi actual (jamás contraseñas ni tokens).',
+    description: 'Guarda una preferencia o aprendizaje en memoria.md del Kubi (nunca secretos ni contraseñas).',
     statusLabel: '🧠 Guardando en memoria...',
     parameters: {
       type: 'object',
       properties: {
-        nota: { type: 'string', description: 'Dato o preferencia concreta en 1 línea.' },
-        seccion: {
-          type: 'string',
-          description:
-            'Sección destino: Preferencias del usuario, Contexto activo, Aprendizajes y decisiones o Pendientes.',
-        },
+        nota: { type: 'string', description: 'Dato o preferencia en 1 línea.' },
+        seccion: { type: 'string', description: 'Sección destino en memoria.md.' },
       },
       required: ['nota'],
     },
   },
   {
     name: 'listar_archivos_workspace',
-    description: 'Lista los archivos generados dentro del workspace/ del Kubi actual.',
+    description: 'Lista los archivos generados en el workspace/ del Kubi actual.',
     statusLabel: '📂 Revisando archivos del workspace...',
     parameters: { type: 'object', properties: {} },
   },
   {
     name: 'guardar_plan_inversion',
-    description:
-      'Guarda el informe completo de inversión en Markdown en bots/jose/workspace/Plan_Inversion_<mes>.md.',
+    description: 'Guarda el plan de inversión en Markdown en bots/jose/workspace/Plan_Inversion_<mes>.md.',
     statusLabel: '📈 Guardando plan de inversión...',
     parameters: {
       type: 'object',
       properties: {
-        mes: { type: 'string', description: 'Mes en formato AAAA-MM (ej. 2026-12).' },
-        contenido_markdown: { type: 'string', description: 'Contenido completo en Markdown.' },
+        mes: { type: 'string', description: 'Mes AAAA-MM.' },
+        contenido_markdown: { type: 'string', description: 'Contenido Markdown completo.' },
       },
       required: ['mes', 'contenido_markdown'],
     },
   },
   {
     name: 'guardar_archivo_workspace',
-    description:
-      'Guarda un archivo entregable (.md, .csv, .txt, .json o .html) en el workspace/ del Kubi y muestra tarjeta de descarga en el chat.',
+    description: 'Guarda un entregable (.md, .csv, .txt, .json, .html) en workspace/ con tarjeta de descarga.',
     statusLabel: '💾 Guardando archivo entregable...',
     parameters: {
       type: 'object',
       properties: {
-        filename: { type: 'string', description: 'Nombre con extensión (ej. Informe.md o datos.csv).' },
-        content: { type: 'string', description: 'Contenido completo del archivo.' },
-        resumen: { type: 'string', description: 'Descripción corta (1 línea) del entregable.' },
+        filename: { type: 'string', description: 'Nombre con extensión (ej. Informe.md).' },
+        content: { type: 'string', description: 'Contenido completo.' },
+        resumen: { type: 'string', description: 'Resumen corto (1 línea).' },
       },
       required: ['filename', 'content'],
     },
   },
 ];
+
+export interface TurnToolIntent {
+  needsLocalPc: boolean;
+  needsGoogleWorkspace: boolean;
+  needsNotes: boolean;
+  needsDesignOrImage: boolean;
+  needsWebOrYoutube: boolean;
+  needsTasksOrCode: boolean;
+  needsWorkspaceFiles: boolean;
+  needsCustomMcp: boolean;
+  isGeneralChat: boolean;
+  isComplexToolIntent: boolean;
+}
+
+export function classifyTurnToolIntent(params: {
+  userMessage: string;
+  hasImages?: boolean;
+  hasAttachments?: boolean;
+  isTeamMode?: boolean;
+  customConnectorNames?: string[];
+}): TurnToolIntent {
+  const {
+    userMessage,
+    hasImages = false,
+    hasAttachments = false,
+    isTeamMode = false,
+    customConnectorNames = [],
+  } = params;
+  const msg = (userMessage ?? '').trim();
+  const lower = msg.toLowerCase();
+
+  const needsLocalPc =
+    /\b(?:pc|computadora|compu|notebook|laptop|placa(?:\s+de\s+video)?|gpu|cpu|procesador|ram|memoria\s+ram|disco|ssd|hdd|almacenamiento|espacio\s+en\s+disco|especificaciones|specs)\b/i.test(
+      msg
+    ) ||
+    /\b(?:carpeta[s]?|descargas|downloads|escritorio|desktop|documentos|duplicados?|instaladores?)\b/i.test(
+      msg
+    ) ||
+    /\b(?:ordenar|limpiar|mover|organizar|revisar|escanear|listar)\s+(?:mis\s+|las?\s+|los\s+|la\s+)?(?:carpetas?|archivos?|descargas|escritorio|documentos|fotos|im[aá]genes|videos)\b/i.test(
+      msg
+    );
+
+  const hasPureDraftMail =
+    /\b(?:redactar|escribir|armar|ayudame\s+a\s+(?:escribir|redactar))\s+(?:un\s+)?(?:mail|correo|email)\b/i.test(
+      msg
+    ) &&
+    !/\b(?:enviar|envi[aá]|mandar|mand[aá]|revisar|revis[aá]|leer|le[eé]|bandeja|gmail|borrador\s+en\s+gmail|archivar)\b/i.test(
+      msg
+    );
+
+  const needsGoogleWorkspace =
+    /\b(?:google\s*calendar|calendario|evento[s]?|turno[s]?|agendar|agend[aá]|agenda\s+(?:de\s+)?(?:hoy|mañana|esta\s+semana|mi)|reuni[oó]n(?:es)?|gmail|google\s*drive|drive|bandeja\s+de\s+entrada)\b/i.test(
+      msg
+    ) ||
+    (!hasPureDraftMail &&
+      /\b(?:mail[s]?|correo[s]?|email[s]?)\b/i.test(msg) &&
+      /\b(?:enviar|envi[aá]|mandar|mand[aá]|revisar|revis[aá]|leer|le[eé]|buscar|busc[aá]|listar|list[aá]|archivar|limpiar|no\s+le[ií]dos|recibidos|borrador|pendientes)\b/i.test(
+        msg
+      ));
+
+  const needsNotes =
+    /\b(?:notion|obsidian|b[oó]veda|vault|notebook\s*lm|base\s+de\s+datos)\b/i.test(msg) ||
+    /\b(?:p[aá]gina[s]?\s+(?:de|en)\s+notion|mis\s+notas|guard[aá]r?\s+(?:una\s+)?nota|busc[aá]r?\s+en\s+(?:mis\s+)?notas|nota[s]?\s+en\s+(?:notion|obsidian|notebook))\b/i.test(
+      msg
+    );
+
+  const needsDesignOrImage =
+    hasImages ||
+    /\b(?:canva|diseñ[oa]r?|flyer|p[oó]ster|poster|banner|logo|portada|miniatura|thumbnail|nano\s*banana)\b/i.test(
+      msg
+    ) ||
+    /\b(?:edit[aá]r?|retoc[aá]r?|gener[aá]r?|cre[aá]r?|dibuj[aá]r?|mejor[aá]r?)\s+(?:esta\s+|la\s+|una\s+|mi\s+)?(?:foto|imagen|ilustraci[oó]n|gr[aá]fico|pieza)\b/i.test(
+      msg
+    );
+
+  const needsWebOrYoutube =
+    /https?:\/\/|www\./i.test(msg) ||
+    /\b(?:internet|google|youtube|transcripci[oó]n|subt[ií]tulos?|cotizaci[oó]n|d[oó]lar|noticia[s]?|tendencia[s]?|nicho[s]?|clima\s+(?:en|de|hoy))\b/i.test(
+      msg
+    ) ||
+    /\b(?:busc[aá]r?|investig[aá]r?|averigu[aá]r?|precio[s]?\s+(?:de|del|actual)|video[s]?\s+(?:de|en|sobre))\b/i.test(
+      msg
+    );
+
+  const needsTasksOrCode =
+    /\b(?:todoist|tareas?\s+(?:pendientes|de\s+hoy|en\s+todoist)|github|repositorio[s]?|repo[s]?|issue[s]?|pull\s+request)\b/i.test(
+      msg
+    );
+
+  const needsWorkspaceFiles =
+    isTeamMode ||
+    hasAttachments ||
+    /\b(?:excel|xlsx|planilla|panel\s+de\s+gastos|sueldo|balance|inversi[oó]n|invertir|cartera[s]?|2027|descargable|exportar|workspace|archivos?\s+generados|guard[aá]r?\s+(?:archivo|reporte|informe|tabla|en\s+(?:tu\s+)?memoria)|record[aá]\s+que|acordate\s+que|no\s+te\s+olvides\s+que)\b/i.test(
+      msg
+    );
+
+  const mentionsCustomName = customConnectorNames.some((n) => {
+    const clean = n.trim().toLowerCase();
+    return clean.length >= 2 && lower.includes(clean);
+  });
+  const needsCustomMcp =
+    mentionsCustomName || /\b(?:mcp|conector(?:es)?|app[s]?\s+conectada[s]?)\b/i.test(msg);
+
+  const isGeneralChat = !(
+    needsLocalPc ||
+    needsGoogleWorkspace ||
+    needsNotes ||
+    needsDesignOrImage ||
+    needsWebOrYoutube ||
+    needsTasksOrCode ||
+    needsWorkspaceFiles ||
+    needsCustomMcp
+  );
+
+  const isComplexToolIntent =
+    /\b(?:ordenar|limpiar|mover|organizar|renombrar)\s+(?:mis\s+|las?\s+|los\s+|la\s+)?(?:carpetas?|archivos?|descargas|escritorio|documentos)\b/i.test(
+      msg
+    ) ||
+    /\b(?:cre[aá]r?|edit[aá]r?|diseñ[aá]r?|arm[aá]r?|guard[aá]r?)\b.*\b(?:canva|notion|flyer|p[aá]gina\s+en\s+notion|base\s+de\s+datos)\b/i.test(
+      msg
+    ) ||
+    /\b(?:gener[aá]r?|arm[aá]r?)\b.*\b(?:excel|planilla|panel\s+de\s+gastos|plan\s+de\s+inversi[oó]n|carteras)\b/i.test(
+      msg
+    ) ||
+    (msg.includes('```') && msg.length > 900) ||
+    msg.length > 2600 ||
+    /\b(?:analiz[aá]\s+(?:en\s+profundidad|a\s+fondo|detalladamente|completamente|este\s+c[oó]digo)|auditor[ií]a\s+completa|plan\s+estrat[eé]gico|arquitectura\s+completa|compar[aá]\s+en\s+detalle|m[uú]ltiples\s+herramientas|investigaci[oó]n\s+profunda)\b/i.test(
+      msg
+    );
+
+  return {
+    needsLocalPc,
+    needsGoogleWorkspace,
+    needsNotes,
+    needsDesignOrImage,
+    needsWebOrYoutube,
+    needsTasksOrCode,
+    needsWorkspaceFiles,
+    needsCustomMcp,
+    isGeneralChat,
+    isComplexToolIntent,
+  };
+}
 
 function summarizeGenericMcpArgs(args: Record<string, unknown>): string[] {
   const lines: string[] = [];
@@ -338,38 +463,90 @@ export async function buildTurnToolSuite(params: {
   repoRoot: string;
   botsDir: string;
   botSlug: string;
+  userMessage?: string;
+  quotaSaver?: boolean;
+  hasImages?: boolean;
+  hasAttachments?: boolean;
+  isTeamMode?: boolean;
 }): Promise<{
   toolsMap: Map<string, UnifiedToolEntry>;
   googleSearchEnabled: boolean;
   connectorsPromptSection: string;
   disconnectedCatalog: Array<{ id: string; name: string }>;
+  intent: TurnToolIntent;
 }> {
-  const { repoRoot, botsDir, botSlug } = params;
+  const {
+    repoRoot,
+    botsDir,
+    botSlug,
+    userMessage = '',
+    quotaSaver = false,
+    hasImages = false,
+    hasAttachments = false,
+    isTeamMode = false,
+  } = params;
   const perms = await readBotToolPermissions(botsDir, botSlug);
   const disabledSet = new Set(perms.disabledConnectors ?? []);
   const store = await loadConnectorsStore(repoRoot);
 
+  const customNames = Object.values(store)
+    .filter((e) => e.isCustom)
+    .flatMap((e) => [e.name || '', e.id.replace(/^custom-/, '')])
+    .filter(Boolean);
+
+  const intent = classifyTurnToolIntent({
+    userMessage,
+    hasImages,
+    hasAttachments,
+    isTeamMode,
+    customConnectorNames: customNames,
+  });
+
+  const filterByIntent = quotaSaver && Boolean(userMessage.trim());
   const toolsMap = new Map<string, UnifiedToolEntry>();
 
-  // 1. Herramientas base de workspace y memoria (siempre activas)
-  for (const legacy of LEGACY_WORKSPACE_TOOL_SCHEMAS) {
-    toolsMap.set(legacy.name, {
-      name: legacy.name,
-      description: legacy.description,
-      parameters: legacy.parameters,
-      access: 'read',
-      connectorName: 'Workspace Local',
-      statusLabel: () => legacy.statusLabel,
-      execute: (args, ctx) => ctx.executeLegacyWorkspaceTool(legacy.name, args),
-    });
+  const nowLocal = new Date().toLocaleString('es-AR', {
+    dateStyle: 'full',
+    timeStyle: 'short',
+  });
+
+  // Modo Ahorro + charla general: cero esquemas pesados de herramientas, cero llamadas MCP
+  if (filterByIntent && intent.isGeneralChat) {
+    const minimalPromptSection = [
+      '---',
+      `Fecha y hora local actual del usuario: ${nowLocal}.`,
+    ].join('\n');
+
+    return {
+      toolsMap,
+      googleSearchEnabled: false,
+      connectorsPromptSection: minimalPromptSection,
+      disconnectedCatalog: [],
+      intent,
+    };
+  }
+
+  // 1. Herramientas base de workspace y memoria
+  if (!filterByIntent || intent.needsWorkspaceFiles) {
+    for (const legacy of LEGACY_WORKSPACE_TOOL_SCHEMAS) {
+      toolsMap.set(legacy.name, {
+        name: legacy.name,
+        description: legacy.description,
+        parameters: legacy.parameters,
+        access: 'read',
+        connectorName: 'Workspace Local',
+        statusLabel: () => legacy.statusLabel,
+        execute: (args, ctx) => ctx.executeLegacyWorkspaceTool(legacy.name, args),
+      });
+    }
   }
 
   // 2. Bloque 1: Herramientas Locales de PC (CPU/GPU/RAM/Discos + Inspección y Orden de Carpetas)
-  if (perms.localPc !== false) {
+  const loadLocalPc = perms.localPc !== false && (!filterByIntent || intent.needsLocalPc);
+  if (loadLocalPc) {
     toolsMap.set('get_pc_specs', {
       name: 'get_pc_specs',
-      description:
-        'Lee en vivo los componentes reales de la PC del usuario: CPU, GPU(s), RAM total y libre, discos con espacio disponible y versión del sistema operativo. Usala siempre que el usuario pregunte por su PC, rendimiento, espacio en disco o si corre un juego/programa.',
+      description: 'Lee CPU, GPU, RAM total/libre, discos y SO reales de la PC del usuario.',
       parameters: { type: 'object', properties: {} },
       access: 'read',
       connectorName: 'PC Local',
@@ -380,18 +557,17 @@ export async function buildTurnToolSuite(params: {
     toolsMap.set('inspect_folder', {
       name: 'inspect_folder',
       description:
-        'Escanea en modo solo lectura una carpeta del usuario ("Descargas", "Escritorio", "Documentos", "Imágenes", "Videos" o ruta específica), detectando archivos pesados, duplicados exactos, instaladores/comprimidos viejos y resumen por tipo.',
+        'Escanea en solo lectura una carpeta local (Descargas, Escritorio, Documentos o ruta) detectando pesados y duplicados.',
       parameters: {
         type: 'object',
         properties: {
           folder: {
             type: 'string',
-            description:
-              'Alias ("Descargas", "Escritorio", "Documentos", "Imágenes", "Videos") o ruta de carpeta.',
+            description: 'Alias ("Descargas", "Escritorio", "Documentos") o ruta local.',
           },
           include_subfolders: {
             type: 'boolean',
-            description: 'Si es true, escanea también un nivel de subcarpetas.',
+            description: 'Escanear un nivel de subcarpetas.',
           },
         },
         required: ['folder'],
@@ -405,47 +581,33 @@ export async function buildTurnToolSuite(params: {
     toolsMap.set('organize_or_move_files', {
       name: 'organize_or_move_files',
       description:
-        'Organiza, mueve o renombra archivos en subcarpetas limpias, o aísla basura/duplicados en _Para_Revisar_Kubi (o Papelera de reciclaje). NUNCA borra archivos permanentemente y SIEMPRE muestra una Tarjeta de Confirmación Visual al usuario antes de ejecutarse. Primero inspeccioná con inspect_folder para conocer los archivos reales.',
+        'Organiza o aparta archivos en subcarpetas (sin borrado permanente y siempre con confirmación visual previa).',
       parameters: {
         type: 'object',
         properties: {
           baseFolder: {
             type: 'string',
-            description: 'Carpeta base (ej. "Descargas" o ruta completa devuelta por inspect_folder).',
+            description: 'Carpeta base (ej. "Descargas" o ruta de inspect_folder).',
           },
           mode: {
             type: 'string',
             enum: ['organize', 'review_trash'],
-            description:
-              '"organize" para ordenar en subcarpetas por categoría/proyecto; "review_trash" para apartar basura/duplicados en _Para_Revisar_Kubi o Papelera.',
+            description: '"organize" para ordenar; "review_trash" para apartar basura/duplicados.',
           },
           sendToRecycleBin: {
             type: 'boolean',
-            description:
-              'Solo en mode="review_trash": true si el usuario pidió explícitamente mandar a la Papelera de reciclaje; por defecto false (mueve a _Para_Revisar_Kubi).',
+            description: 'Solo en review_trash: true para Papelera, false para _Para_Revisar_Kubi.',
           },
           operations: {
             type: 'array',
-            description: 'Lista de movimientos propuestos.',
+            description: 'Movimientos propuestos.',
             items: {
               type: 'object',
               properties: {
-                sourcePath: {
-                  type: 'string',
-                  description: 'Nombre del archivo dentro de baseFolder o ruta completa.',
-                },
-                targetSubfolder: {
-                  type: 'string',
-                  description: 'Subcarpeta destino dentro de baseFolder (ej. "PDFs_y_Docs", "Instaladores").',
-                },
-                newName: {
-                  type: 'string',
-                  description: 'Opcional: nuevo nombre limpio conservando extensión.',
-                },
-                reason: {
-                  type: 'string',
-                  description: 'Motivo breve (ej. "Instalador antiguo", "Duplicado").',
-                },
+                sourcePath: { type: 'string', description: 'Archivo o ruta dentro de baseFolder.' },
+                targetSubfolder: { type: 'string', description: 'Subcarpeta destino.' },
+                newName: { type: 'string', description: 'Nuevo nombre opcional.' },
+                reason: { type: 'string', description: 'Motivo breve.' },
               },
               required: ['sourcePath'],
             },
@@ -474,15 +636,15 @@ export async function buildTurnToolSuite(params: {
   }
 
   // 3. Web Fetch y YouTube Research
-  if (perms.webAndYoutube !== false) {
+  const loadWebYoutube = perms.webAndYoutube !== false && (!filterByIntent || intent.needsWebOrYoutube);
+  if (loadWebYoutube) {
     toolsMap.set('web_fetch', {
       name: 'web_fetch',
-      description:
-        'Lee el contenido textual limpio de cualquier URL pública pegada por el usuario o encontrada en una búsqueda.',
+      description: 'Lee el contenido textual limpio de una URL pública.',
       parameters: {
         type: 'object',
         properties: {
-          url: { type: 'string', description: 'URL completa http:// o https://' },
+          url: { type: 'string', description: 'URL http:// o https://' },
         },
         required: ['url'],
       },
@@ -504,27 +666,14 @@ export async function buildTurnToolSuite(params: {
       toolsMap.set('youtube_research', {
         name: 'youtube_research',
         description:
-          'Busca videos en YouTube sobre cualquier tema/nicho o analiza un video puntual extrayendo título, canal, vistas, duración, palabras clave y transcripción/subtítulos limpios sin pedir API Key.',
+          'Busca videos en YouTube o analiza un video por URL/ID extrayendo datos y transcripción.',
         parameters: {
           type: 'object',
           properties: {
-            query: {
-              type: 'string',
-              description: 'Búsqueda de nicho o tema en YouTube (ej. "automatización IA negocios").',
-            },
-            video_url_or_id: {
-              type: 'string',
-              description: 'Opcional: URL o ID de un video puntual para extraer su transcripción completa.',
-            },
-            max_results: {
-              type: 'number',
-              description: 'Cantidad de videos a listar en búsqueda (por defecto 8, máx. 15).',
-            },
-            include_transcripts_count: {
-              type: 'number',
-              description:
-                'Cuántos de los primeros videos analizar a fondo con transcripción (0 a 3, por defecto 1).',
-            },
+            query: { type: 'string', description: 'Tema o nicho a buscar.' },
+            video_url_or_id: { type: 'string', description: 'URL o ID de video puntual.' },
+            max_results: { type: 'number', description: 'Cantidad de resultados (defecto 8, máx. 15).' },
+            include_transcripts_count: { type: 'number', description: 'Transcripciones a extraer (0-3).' },
           },
         },
         access: 'read',
@@ -539,38 +688,28 @@ export async function buildTurnToolSuite(params: {
     }
   }
 
-  // 4. Nano Banana 2.1 — Edición y generación de imágenes con la misma GEMINI_API_KEY
-  if (perms.imageGeneration !== false) {
+  // 4. Nano Banana 2.1 — Edición y generación de imágenes
+  const loadImageGen =
+    perms.imageGeneration !== false && (!filterByIntent || intent.needsDesignOrImage);
+  if (loadImageGen) {
     toolsMap.set('edit_or_generate_image', {
       name: 'edit_or_generate_image',
-      description:
-        'Crea una imagen nueva o edita/retoca una foto adjunta por el usuario (cambiar fondo, mejorar iluminación, quitar objetos, cambiar estilo o diseñar piezas visuales) usando Nano Banana 2.1 con la misma API Key. Muestra la imagen directo en el chat con botón de descarga.',
+      description: 'Genera una imagen nueva o edita una foto adjunta usando Nano Banana 2.1.',
       parameters: {
         type: 'object',
         properties: {
-          prompt: {
-            type: 'string',
-            description:
-              'Instrucción visual detallada de la imagen a generar o del retoque exacto a realizar sobre la foto adjunta.',
-          },
+          prompt: { type: 'string', description: 'Instrucción visual detallada.' },
           use_attached_image: {
             type: 'boolean',
-            description:
-              'true para editar/retocar la foto adjunta o reciente en el chat; false para generar una imagen nueva desde cero.',
+            description: 'true para editar foto adjunta; false para generar desde cero.',
           },
-          source_image_name: {
-            type: 'string',
-            description: 'Opcional: nombre específico del archivo de imagen si hay varios.',
-          },
+          source_image_name: { type: 'string', description: 'Nombre de imagen si hay varias.' },
           aspect_ratio: {
             type: 'string',
             enum: ['1:1', '16:9', '9:16', '4:3', '3:4'],
-            description: 'Relación de aspecto deseada (por defecto 1:1 o la de la foto original).',
+            description: 'Relación de aspecto.',
           },
-          filename_hint: {
-            type: 'string',
-            description: 'Nombre sugerido para guardar el PNG resultante (ej. retrato_estudio).',
-          },
+          filename_hint: { type: 'string', description: 'Nombre sugerido del PNG.' },
         },
         required: ['prompt'],
       },
@@ -612,7 +751,29 @@ export async function buildTurnToolSuite(params: {
     });
   }
 
-  // 5. Conectores del Catálogo + Servidores MCP (Oficiales y Personalizados)
+  // 5. Conectores del Catálogo + Servidores MCP (filtrados por intención si Modo Ahorro está activo)
+  const shouldLoadConnector = (entry: StoredConnectorEntry): boolean => {
+    if (!filterByIntent) return true;
+    if (entry.isCustom) return intent.needsCustomMcp;
+    switch (entry.id) {
+      case 'google-workspace':
+        return intent.needsGoogleWorkspace;
+      case 'notion':
+      case 'obsidian':
+      case 'notebooklm':
+        return intent.needsNotes;
+      case 'canva':
+        return intent.needsDesignOrImage;
+      case 'todoist':
+      case 'github':
+        return intent.needsTasksOrCode;
+      case 'youtube':
+        return intent.needsWebOrYoutube;
+      default:
+        return intent.needsCustomMcp;
+    }
+  };
+
   const connectedLabels: string[] = [];
   const disconnectedCatalog: Array<{ id: string; name: string }> = [];
 
@@ -632,6 +793,8 @@ export async function buildTurnToolSuite(params: {
   }
 
   for (const { metaName, entry, connected } of allEntries) {
+    if (!shouldLoadConnector(entry)) continue;
+
     if (!connected) {
       disconnectedCatalog.push({ id: entry.id, name: metaName });
       continue;
@@ -648,7 +811,6 @@ export async function buildTurnToolSuite(params: {
       connectedLabels.push(metaName);
     }
 
-    // Modo Fácil u OAuth 1-clic (Google Workspace, Notion, Obsidian, NotebookLM local, Todoist, GitHub)
     if (!entry.isCustom && (entry.mode === 'easy' || entry.mode === 'oauth')) {
       const directTools = buildDirectConnectorTools(entry, repoRoot);
       for (const dt of directTools) {
@@ -668,14 +830,13 @@ export async function buildTurnToolSuite(params: {
       }
     }
 
-    // Modo MCP (Canva https://mcp.canva.com/mcp, MCPs personalizados o modo MCP avanzado)
     if ((entry.isCustom || entry.mode === 'mcp') && entry.mcp) {
       const mcpCfg = entry.mcp;
       const mcpTools = await discoverActiveMcpTools(entry.id, metaName, mcpCfg);
       for (const mt of mcpTools) {
         toolsMap.set(mt.exposedName, {
           name: mt.exposedName,
-          description: mt.description,
+          description: mt.description.length > 180 ? `${mt.description.slice(0, 177)}...` : mt.description,
           parameters: mt.parametersSchema,
           access: mt.access,
           connectorId: mt.connectorId,
@@ -699,15 +860,13 @@ export async function buildTurnToolSuite(params: {
   if (disconnectedCatalog.length > 0) {
     toolsMap.set('suggest_open_connector', {
       name: 'suggest_open_connector',
-      description:
-        'Llamá a esta herramienta cuando el usuario te pida usar una app que figura como DESCONECTADA (ej. Google Calendar, Gmail, Drive, Canva, Notion, NotebookLM, Obsidian, Todoist o GitHub). Habilita en el chat el botón directo "Abrir Conectores" apuntando a esa app.',
+      description: 'Muestra el botón "Abrir Conectores" cuando el usuario pide usar una app desconectada.',
       parameters: {
         type: 'object',
         properties: {
           connectorId: {
             type: 'string',
-            description:
-              'ID del conector desconectado: "canva", "google-workspace", "notion", "notebooklm", "obsidian", "todoist" o "github".',
+            description: 'ID del conector: canva, google-workspace, notion, notebooklm, obsidian, todoist o github.',
           },
         },
         required: ['connectorId'],
@@ -736,48 +895,37 @@ export async function buildTurnToolSuite(params: {
     });
   }
 
-  const nowLocal = new Date().toLocaleString('es-AR', {
-    dateStyle: 'full',
-    timeStyle: 'short',
-  });
+  const googleSearchEnabled =
+    perms.googleSearch !== false && (!filterByIntent || intent.needsWebOrYoutube);
 
   const connectorsPromptSection = [
     '---',
-    '## Capacidades Reales del Motor Universal Kubi (MUY IMPORTANTE):',
-    `- Fecha y hora local actual del usuario: ${nowLocal} (ISO: ${new Date().toISOString()}).`,
-    '- NUNCA digas "no puedo acceder a tu PC, a internet ni a tus archivos" cuando tenés la herramienta activa abajo:',
-    perms.googleSearch !== false
-      ? '  - Tenés **Google Search nativo** activo: buscá datos actuales, precios, noticias y tendencias reales (también podés buscar enfocando en `site:youtube.com`, `site:tiktok.com` o `site:reddit.com`).'
-      : '  - Google Search está desactivado en los permisos de este Kubi.',
-    perms.localPc !== false
-      ? '  - Tenés acceso real a la PC local con `get_pc_specs` (CPU, GPU, RAM, discos), `inspect_folder` (escanear Descargas, Escritorio, Documentos, pesados y duplicados) y `organize_or_move_files` (que pausa automáticamente y le muestra al usuario una Tarjeta de Confirmación Visual antes de mover nada, sin borrar jamás archivos permanentemente).'
+    '## Capacidades Reales Activas en este turno:',
+    `- Fecha y hora local: ${nowLocal} (ISO: ${new Date().toISOString()}).`,
+    googleSearchEnabled
+      ? '- Google Search nativo activo para datos actuales, precios, noticias y tendencias.'
       : '',
-    perms.webAndYoutube !== false
-      ? '  - Tenés `web_fetch` para leer cualquier link y `youtube_research` para investigar videos/nichos y extraer transcripciones de YouTube.'
+    loadLocalPc
+      ? '- PC local activa: `get_pc_specs`, `inspect_folder` y `organize_or_move_files` (con confirmación visual).'
       : '',
-    perms.imageGeneration !== false
-      ? '  - Tenés `edit_or_generate_image` (Nano Banana 2.1) para retocar fotos adjuntas o crear imágenes nuevas directo en el chat.'
-      : '',
-    connectedLabels.length > 0
-      ? `- Apps externas CONECTADAS listas para usar: ${connectedLabels.join(', ')}.`
-      : '- Apps externas conectadas adicionales: ninguna todavía (solo herramientas locales, YouTube, Web, Google Search y Nano Banana).',
+    loadWebYoutube ? '- Web y YouTube activos: `web_fetch` y `youtube_research`.' : '',
+    loadImageGen ? '- Nano Banana 2.1 activo: `edit_or_generate_image`.' : '',
+    connectedLabels.length > 0 ? `- Apps conectadas activas: ${connectedLabels.join(', ')}.` : '',
     disconnectedCatalog.length > 0
-      ? `- Apps disponibles en Ajustes → Conectores pero actualmente DESCONECTADAS: ${disconnectedCatalog
+      ? `- Apps DESCONECTADAS solicitadas: ${disconnectedCatalog
           .map((d) => `${d.name} [id="${d.id}"]`)
-          .join(', ')}.`
+          .join(', ')}. Si piden usarlas, llamá a \`suggest_open_connector\` y guiá en 1 frase.`
       : '',
-    disconnectedCatalog.length > 0
-      ? '- REGLA DE GUÍA AMIGABLE: Si el usuario pide hacer algo en una de esas apps DESCONECTADAS (ej. agendar en Google Calendar, revisar Gmail, mandar un diseño a Canva, guardar en Notion/Obsidian/Todoist/GitHub), llamá a `suggest_open_connector` con su `connectorId` y respondé en 1 sola frase cálida y directa guiándolo a conectarla con el botón **"Abrir Conectores"** que aparece abajo.'
-      : '',
-    '- Para herramientas de escritura (mover archivos, agendar eventos, correos, editar apps), llamá directamente a la herramienta con los parámetros listos cuando tengas los datos necesarios: el sistema frenará automáticamente y mostrará la Tarjeta de Confirmación Visual con botones "Confirmar y ejecutar" / "Cancelar".',
+    '- Para acciones de escritura, llamá directo a la herramienta: el sistema mostrará la Tarjeta de Confirmación Visual antes de ejecutar.',
   ]
     .filter(Boolean)
     .join('\n');
 
   return {
     toolsMap,
-    googleSearchEnabled: perms.googleSearch !== false,
+    googleSearchEnabled,
     connectorsPromptSection,
     disconnectedCatalog,
+    intent,
   };
 }

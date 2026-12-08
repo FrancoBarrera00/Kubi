@@ -77,48 +77,74 @@ function isTransientRetryableError(err: unknown): boolean {
   );
 }
 
+export type ChatRoutingMode = 'saver' | 'escalated' | 'fixed';
+
 function selectChatModelAndThinking(params: {
   configuredModel: string;
+  quotaSaver: boolean;
   userMessage: string;
   extraParts?: Part[];
-}): { model: string; thinkingLevel: 'low' | 'medium'; thinkingEnum: ThinkingLevel } {
-  const { configuredModel, userMessage, extraParts } = params;
+  isTeamMode?: boolean;
+  hasComplexToolIntent?: boolean;
+  imageCount?: number;
+}): {
+  model: string;
+  thinkingLevel: 'low' | 'medium';
+  thinkingEnum: ThinkingLevel;
+  routingMode: ChatRoutingMode;
+} {
+  const {
+    configuredModel,
+    quotaSaver,
+    userMessage,
+    extraParts,
+    isTeamMode = false,
+    hasComplexToolIntent = false,
+    imageCount = 0,
+  } = params;
   const normalized = normalizeModel(configuredModel);
 
-  const hasComplexUploads = (extraParts ?? []).some(
-    (p) =>
-      Boolean(p.fileData?.fileUri) ||
-      p.inlineData?.mimeType === 'application/pdf' ||
-      (typeof p.text === 'string' && p.text.length > 6000)
-  );
+  // Si el usuario desactivó Modo Ahorro o eligió manualmente un modelo fijo (ej. Neon o Flash), respetar su elección explícita
+  if (!quotaSaver || normalized !== DEFAULT_MODEL) {
+    const isDeep = normalized === DEEP_MODEL;
+    return {
+      model: normalized,
+      thinkingLevel: isDeep ? 'medium' : 'low',
+      thinkingEnum: isDeep ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+      routingMode: 'fixed',
+    };
+  }
+
+  const hasHeavyUploads =
+    imageCount >= 2 ||
+    (extraParts ?? []).some(
+      (p) =>
+        Boolean(p.fileData?.fileUri) ||
+        p.inlineData?.mimeType === 'application/pdf' ||
+        (typeof p.text === 'string' && p.text.length > 6000)
+    );
+
   const asksDeepAnalysis =
     /\b(?:analiz[aá]\s+(?:en\s+profundidad|a\s+fondo|detalladamente|completamente)|auditor[ií]a\s+completa|plan\s+estrat[eé]gico|arquitectura\s+completa|compar[aá]\s+en\s+detalle|m[uú]ltiples\s+herramientas|investigaci[oó]n\s+profunda)\b/i.test(
       userMessage
     );
 
-  // Si el usuario subió archivos complejos o pidió análisis profundo -> Neon
-  if (hasComplexUploads || asksDeepAnalysis) {
-    const useMedium = normalized === DEEP_MODEL || hasComplexUploads;
+  // Escalado automático a Neon solo ante adjuntos pesados, herramientas complejas/encadenadas o modo equipo
+  if (hasHeavyUploads || hasComplexToolIntent || isTeamMode || asksDeepAnalysis) {
     return {
       model: DEEP_MODEL,
-      thinkingLevel: useMedium ? 'medium' : 'low',
-      thinkingEnum: useMedium ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+      thinkingLevel: 'medium',
+      thinkingEnum: ThinkingLevel.MEDIUM,
+      routingMode: 'escalated',
     };
   }
 
-  // Conversación normal y rápida -> Hydrogen con thinkingLevel 'low' (primer token ~1s)
-  if (normalized === DEEP_MODEL) {
-    return {
-      model: DEFAULT_MODEL,
-      thinkingLevel: 'low',
-      thinkingEnum: ThinkingLevel.LOW,
-    };
-  }
-
+  // Charla diaria, preguntas rápidas, resúmenes y dictado -> Hydrogen con thinkingLevel 'low'
   return {
-    model: normalized,
+    model: DEFAULT_MODEL,
     thinkingLevel: 'low',
     thinkingEnum: ThinkingLevel.LOW,
+    routingMode: 'saver',
   };
 }
 
@@ -221,6 +247,7 @@ export interface StoredChatMessage {
   botSlug?: string;
   botName?: string;
   modelUsed?: string;
+  routingMode?: ChatRoutingMode;
   text: string;
   attachments?: ChatAttachment[];
   uploads?: UserUploadMeta[];
@@ -274,26 +301,42 @@ function getHeaderString(req: IncomingMessage | undefined, name: string): string
   return '';
 }
 
+function parseQuotaSaverFlag(raw?: string): boolean | undefined {
+  const clean = (raw ?? '').trim().toLowerCase();
+  if (clean === '0' || clean === 'false' || clean === 'off') return false;
+  if (clean === '1' || clean === 'true' || clean === 'on') return true;
+  return undefined;
+}
+
 export async function getGeminiConfig(
   repoRoot: string,
   req?: IncomingMessage
-): Promise<{ apiKey: string; model: string }> {
+): Promise<{ apiKey: string; model: string; quotaSaver: boolean }> {
   const fileEnv = await readEnvFile(repoRoot);
   const headerKey = getHeaderString(req, 'x-gemini-api-key');
   const headerModel = getHeaderString(req, 'x-gemini-model');
+  const headerQuota = getHeaderString(req, 'x-gemini-quota-saver');
   const apiKey = (headerKey || process.env.GEMINI_API_KEY || fileEnv.GEMINI_API_KEY || '').trim();
   const model = normalizeModel(headerModel || process.env.GEMINI_MODEL || fileEnv.GEMINI_MODEL);
-  return { apiKey, model };
+  const quotaSaver =
+    parseQuotaSaverFlag(headerQuota) ??
+    parseQuotaSaverFlag(process.env.GEMINI_QUOTA_SAVER) ??
+    parseQuotaSaverFlag(fileEnv.GEMINI_QUOTA_SAVER) ??
+    true;
+  return { apiKey, model, quotaSaver };
 }
 
 async function saveGeminiApiKey(
   repoRoot: string,
   apiKey: string,
-  model?: string
-): Promise<{ model: string }> {
+  model?: string,
+  quotaSaver?: boolean
+): Promise<{ model: string; quotaSaver: boolean }> {
   const envPath = path.join(repoRoot, '.env');
   const trimmedKey = apiKey.trim();
   const trimmedModel = normalizeModel(model);
+  const effectiveQuotaSaver = typeof quotaSaver === 'boolean' ? quotaSaver : true;
+  const quotaVal = effectiveQuotaSaver ? '1' : '0';
 
   let lines: string[] = [];
   try {
@@ -305,8 +348,9 @@ async function saveGeminiApiKey(
 
   let updatedKey = false;
   let updatedModel = false;
+  let updatedQuota = false;
   const nextLines = lines.map((line) => {
-    if (/^\s*GEMINI_API_KEY\s*=/.test(line)) {
+    if (trimmedKey && /^\s*GEMINI_API_KEY\s*=/.test(line)) {
       updatedKey = true;
       return `GEMINI_API_KEY=${trimmedKey}`;
     }
@@ -314,21 +358,27 @@ async function saveGeminiApiKey(
       updatedModel = true;
       return `GEMINI_MODEL=${trimmedModel}`;
     }
+    if (/^\s*GEMINI_QUOTA_SAVER\s*=/.test(line)) {
+      updatedQuota = true;
+      return `GEMINI_QUOTA_SAVER=${quotaVal}`;
+    }
     return line;
   });
 
-  if (!updatedKey) nextLines.push(`GEMINI_API_KEY=${trimmedKey}`);
+  if (trimmedKey && !updatedKey) nextLines.push(`GEMINI_API_KEY=${trimmedKey}`);
   if (!updatedModel) nextLines.push(`GEMINI_MODEL=${trimmedModel}`);
+  if (!updatedQuota) nextLines.push(`GEMINI_QUOTA_SAVER=${quotaVal}`);
 
   await fs.writeFile(
     envPath,
     `${nextLines.filter((l, i, arr) => i < arr.length - 1 || l !== '').join('\n')}\n`,
     'utf-8'
   );
-  process.env.GEMINI_API_KEY = trimmedKey;
+  if (trimmedKey) process.env.GEMINI_API_KEY = trimmedKey;
   process.env.GEMINI_MODEL = trimmedModel;
+  process.env.GEMINI_QUOTA_SAVER = quotaVal;
 
-  return { model: trimmedModel };
+  return { model: trimmedModel, quotaSaver: effectiveQuotaSaver };
 }
 
 async function updateBotStatus(
@@ -424,10 +474,36 @@ async function writeHistoryFile(
   );
 }
 
+const MAX_MEMORY_PROMPT_CHARS = 1500;
+const SLIDING_HISTORY_MESSAGES = 10;
+
+function compactMemoryForPrompt(rawMemory: string, maxChars = MAX_MEMORY_PROMPT_CHARS): string {
+  const clean = (rawMemory ?? '').trim();
+  if (!clean) return '(Sin memoria previa.)';
+  if (clean.length <= maxChars) return clean;
+
+  // Conservar encabezados y líneas más recientes dentro del tope de caracteres
+  const lines = clean.split(/\r?\n/);
+  const kept: string[] = [];
+  let used = 0;
+  const suffix = '\n[... memoria resumida para optimizar cuota ...]';
+  const budget = Math.max(200, maxChars - suffix.length);
+
+  for (const line of lines) {
+    const addLen = line.length + 1;
+    if (used + addLen > budget) break;
+    kept.push(line);
+    used += addLen;
+  }
+
+  return `${kept.join('\n').trimEnd()}${suffix}`;
+}
+
 async function readBotPromptContext(
   botsDir: string,
   botSlug: string,
-  connectorsPromptSection: string
+  connectorsPromptSection: string,
+  hasActiveTools = true
 ): Promise<{ name: string; systemInstruction: string }> {
   const botDir = path.join(botsDir, botSlug);
   let agentsMd = '';
@@ -446,25 +522,36 @@ async function readBotPromptContext(
 
   const nameMatch = agentsMd.match(/^#\s+(?:Bot:\s*)?(.+)$/m);
   const name = nameMatch ? nameMatch[1].trim() : botSlug;
+  const compactMemory = compactMemoryForPrompt(memoriaMd, MAX_MEMORY_PROMPT_CHARS);
+
+  const executionBlock = hasActiveTools
+    ? [
+        '## Instrucciones de ejecución en Kubi:',
+        '- Respondé en español rioplatense natural manteniendo tu personalidad.',
+        '- Usá las herramientas activas cuando correspondan; si piden un reporte o tabla descargable, usá `guardar_archivo_workspace`.',
+        '- Si adjuntan archivos o imágenes, analizalos con precisión o retocalos con `edit_or_generate_image` si piden editar una imagen.',
+        '- Sé claro, estructurado y directo.',
+      ]
+    : [
+        '## Instrucciones de ejecución en Kubi:',
+        '- Respondé en español rioplatense natural manteniendo tu personalidad.',
+        '- Sé claro, estructurado y directo.',
+      ];
 
   const systemInstruction = [
     agentsMd,
     '',
     '---',
     '## Memoria persistente actual del usuario (`memoria.md`):',
-    memoriaMd,
+    compactMemory,
     '',
     '---',
-    '## Instrucciones de ejecución en Kubi:',
-    '- Respondé siempre en español rioplatense natural manteniendo tu personalidad.',
-    '- Tenés herramientas reales disponibles mediante function calling para workspace, PC local, web, YouTube, Nano Banana (imágenes) y apps conectadas:',
-    '  - `generar_excel_gastos`, `leer_balance_raul`, `guardar_memoria`, `listar_archivos_workspace`, `guardar_plan_inversion`, `guardar_archivo_workspace`.',
-    '- Cuando el usuario pida un reporte, tabla, lista o documento descargable, usá `guardar_archivo_workspace` con el contenido completo.',
-    '- Si el usuario adjunta archivos o imágenes, analizalos con precisión o retocalos con `edit_or_generate_image` si pide editar/mejorar una imagen.',
-    '- Sé claro, estructurado y directo.',
+    ...executionBlock,
     '',
     connectorsPromptSection,
-  ].join('\n');
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
 
   return { name, systemInstruction };
 }
@@ -974,6 +1061,7 @@ async function runBotTurn(params: {
   pendingAction?: PendingActionCardData;
   suggestedConnector?: SuggestedConnectorRef;
   usedModel: string;
+  routingMode: ChatRoutingMode;
 }> {
   const {
     repoRoot,
@@ -990,7 +1078,7 @@ async function runBotTurn(params: {
     onStatus,
   } = params;
 
-  const { apiKey, model } = await getGeminiConfig(repoRoot, req);
+  const { apiKey, model, quotaSaver } = await getGeminiConfig(repoRoot, req);
   if (!apiKey) {
     throw new Error(
       'Falta configurar GEMINI_API_KEY. Hacé clic en "API Key / Ajustes" abajo a la izquierda o agregala en .env.'
@@ -998,11 +1086,22 @@ async function runBotTurn(params: {
   }
 
   const ai = new GoogleGenAI({ apiKey });
-  const suite = await buildTurnToolSuite({ repoRoot, botsDir, botSlug });
+  const suite = await buildTurnToolSuite({
+    repoRoot,
+    botsDir,
+    botSlug,
+    userMessage,
+    quotaSaver,
+    hasImages: currentTurnImages.length > 0,
+    hasAttachments: Boolean(extraParts && extraParts.length > 0),
+    isTeamMode: Boolean(teamId),
+  });
+  const hasActiveTools = suite.toolsMap.size > 0 || suite.googleSearchEnabled;
   const { name: botName, systemInstruction } = await readBotPromptContext(
     botsDir,
     botSlug,
-    suite.connectorsPromptSection
+    suite.connectorsPromptSection,
+    hasActiveTools
   );
 
   const attachments: ChatAttachment[] = [];
@@ -1063,8 +1162,12 @@ async function runBotTurn(params: {
 
   const routing = selectChatModelAndThinking({
     configuredModel: model,
+    quotaSaver,
     userMessage,
     extraParts,
+    isTeamMode: Boolean(teamId),
+    hasComplexToolIntent: suite.intent.isComplexToolIntent,
+    imageCount: currentTurnImages.length,
   });
 
   let finalReply = '';
@@ -1072,6 +1175,7 @@ async function runBotTurn(params: {
   const MAX_STEPS = 8;
 
   const hasFileUriUpload = (extraParts ?? []).some((p) => Boolean(p.fileData?.fileUri));
+  const recentHistory = history.slice(-SLIDING_HISTORY_MESSAGES);
 
   try {
     let handledByInteractions = false;
@@ -1093,10 +1197,10 @@ async function runBotTurn(params: {
         }
 
         const historyTranscript =
-          history.length > 0
+          recentHistory.length > 0
             ? [
                 '<historial_reciente_conversacion>',
-                ...history.slice(-12).map((m) => {
+                ...recentHistory.map((m) => {
                   const who = m.role === 'user' ? 'Usuario' : m.botName || botName;
                   return `${who}: ${m.text}${uploadsMarker(m.uploads)}`;
                 }),
@@ -1157,7 +1261,7 @@ async function runBotTurn(params: {
                 model: tryModel,
                 system_instruction: systemInstruction,
                 input: currentInput as never,
-                tools: interactionTools as never,
+                ...(interactionTools.length > 0 ? { tools: interactionTools as never } : {}),
                 generation_config: {
                   thinking_level: routing.thinkingLevel,
                 },
@@ -1233,7 +1337,7 @@ async function runBotTurn(params: {
               stepErr = err;
               if (
                 !streamedStepText &&
-                isModelUnavailableError(err) &&
+                (isModelUnavailableError(err) || isTransientRetryableError(err)) &&
                 mIdx < candidateModels.length - 1
               ) {
                 continue;
@@ -1415,16 +1519,11 @@ async function runBotTurn(params: {
       if (suite.googleSearchEnabled && !suite.toolsMap.has('google_web_search')) {
         suite.toolsMap.set('google_web_search', {
           name: 'google_web_search',
-          description:
-            'Busca en tiempo real en Google (noticias, precios, tendencias, datos actuales o búsquedas enfocadas con site:youtube.com, site:tiktok.com, site:reddit.com) usando Google Search Grounding nativo y devuelve síntesis con fuentes citadas.',
+          description: 'Busca datos actuales en Google y devuelve síntesis con fuentes citadas.',
           parameters: {
             type: 'object',
             properties: {
-              query: {
-                type: 'string',
-                description:
-                  'Consulta de búsqueda en Google (podés incluir operadores como site:reddit.com o fechas actuales).',
-              },
+              query: { type: 'string', description: 'Consulta de búsqueda en Google.' },
             },
             required: ['query'],
           },
@@ -1530,7 +1629,7 @@ async function runBotTurn(params: {
         });
       }
 
-      const contents: Content[] = history.slice(-12).map((m) => ({
+      const contents: Content[] = recentHistory.map((m) => ({
         role: m.role === 'user' ? 'user' : 'model',
         parts: [{ text: `${m.text}${uploadsMarker(m.uploads)}` }],
       }));
@@ -1616,7 +1715,7 @@ async function runBotTurn(params: {
               } catch (sErr) {
                 lastStreamErr = sErr;
                 if (streamedAnyText) throw sErr;
-                if (isModelUnavailableError(sErr)) break;
+                if (isModelUnavailableError(sErr) || isTransientRetryableError(sErr)) break;
               }
             }
             if (streamedOk) break;
@@ -1826,6 +1925,7 @@ async function runBotTurn(params: {
       pendingAction,
       suggestedConnector,
       usedModel: activeModel,
+      routingMode: routing.routingMode,
     };
   } catch (err) {
     await updateBotStatus(botsDir, botSlug, 'idle', 'Listo para reintentar', 0);
@@ -2031,7 +2131,11 @@ export async function handleChatApiRequest(
   // 1. GET /api/config/status
   if (urlObj.pathname === '/api/config/status' && req.method === 'GET') {
     const cfg = await getGeminiConfig(repoRoot, req);
-    sendJson(res, 200, { configured: Boolean(cfg.apiKey), model: cfg.model });
+    sendJson(res, 200, {
+      configured: Boolean(cfg.apiKey),
+      model: cfg.model,
+      quotaSaver: cfg.quotaSaver,
+    });
     return true;
   }
 
@@ -2041,14 +2145,22 @@ export async function handleChatApiRequest(
     req.method === 'POST'
   ) {
     const body = await readJsonBody(req);
+    const existingCfg = await getGeminiConfig(repoRoot, req);
     const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
-    const model = typeof body.model === 'string' ? body.model.trim() : undefined;
-    if (!apiKey) {
+    const model = typeof body.model === 'string' ? body.model.trim() : existingCfg.model;
+    const quotaSaver =
+      typeof body.quotaSaver === 'boolean' ? body.quotaSaver : existingCfg.quotaSaver;
+    if (!apiKey && !existingCfg.apiKey) {
       sendJson(res, 400, { error: 'Ingresá una GEMINI_API_KEY válida.' });
       return true;
     }
-    const saved = await saveGeminiApiKey(repoRoot, apiKey, model);
-    sendJson(res, 200, { ok: true, configured: true, model: saved.model });
+    const saved = await saveGeminiApiKey(repoRoot, apiKey, model, quotaSaver);
+    sendJson(res, 200, {
+      ok: true,
+      configured: true,
+      model: saved.model,
+      quotaSaver: saved.quotaSaver,
+    });
     return true;
   }
 
@@ -2964,6 +3076,11 @@ export async function handleChatApiRequest(
         res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
       };
 
+      const keepAliveTimer = setInterval(() => {
+        if (res.writableEnded || res.destroyed) return;
+        res.write(': keepalive\n\n');
+      }, 15_000);
+
       try {
         const result = await runBotTurn({
           repoRoot,
@@ -2991,6 +3108,7 @@ export async function handleChatApiRequest(
           botSlug,
           botName: result.botName,
           modelUsed: result.usedModel,
+          routingMode: result.routingMode,
           text: result.reply,
           attachments: result.attachments,
           toolsUsed: result.toolsUsed,
@@ -3006,6 +3124,7 @@ export async function handleChatApiRequest(
           reply: result.reply,
           botName: result.botName,
           modelUsed: result.usedModel,
+          routingMode: result.routingMode,
           attachments: result.attachments,
           toolsUsed: result.toolsUsed,
           citations: result.citations,
@@ -3019,6 +3138,7 @@ export async function handleChatApiRequest(
           error: extractApiErrorMessage(err),
         });
       } finally {
+        clearInterval(keepAliveTimer);
         if (!res.writableEnded) res.end();
       }
       return true;
@@ -3048,6 +3168,7 @@ export async function handleChatApiRequest(
       botSlug,
       botName: result.botName,
       modelUsed: result.usedModel,
+      routingMode: result.routingMode,
       text: result.reply,
       attachments: result.attachments,
       toolsUsed: result.toolsUsed,
@@ -3063,6 +3184,7 @@ export async function handleChatApiRequest(
       reply: result.reply,
       botName: result.botName,
       modelUsed: result.usedModel,
+      routingMode: result.routingMode,
       attachments: result.attachments,
       toolsUsed: result.toolsUsed,
       citations: result.citations,
@@ -3165,6 +3287,7 @@ export async function handleChatApiRequest(
           botSlug: 'raul',
           botName: raulResult.botName,
           modelUsed: raulResult.usedModel,
+          routingMode: raulResult.routingMode,
           text: raulResult.reply,
           attachments: raulResult.attachments,
           toolsUsed: raulResult.toolsUsed,
@@ -3201,6 +3324,7 @@ export async function handleChatApiRequest(
           botSlug: 'jose',
           botName: joseResult.botName,
           modelUsed: joseResult.usedModel,
+          routingMode: joseResult.routingMode,
           text: joseResult.reply,
           attachments: joseResult.attachments,
           toolsUsed: joseResult.toolsUsed,
@@ -3288,6 +3412,7 @@ export async function handleChatApiRequest(
           botSlug: member.slug,
           botName: turnResult.botName,
           modelUsed: turnResult.usedModel,
+          routingMode: turnResult.routingMode,
           text: turnResult.reply,
           attachments: turnResult.attachments,
           toolsUsed: turnResult.toolsUsed,

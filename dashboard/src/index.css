@@ -10802,3 +10802,183 @@ body,
   background: rgba(15, 23, 42, 0.06);
   color: #0f172a;
 }
+
+/* ============================================================================
+   MODO AHORRO DE CUOTA (AJUSTES) + INDICADOR SUTIL EN CHAT
+   ============================================================================ */
+
+.kubo-quota-saver-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.kubo-quota-saver-card.is-enabled {
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.28);
+}
+
+.kubo-quota-saver-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.kubo-quota-saver-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f1f5f9;
+}
+
+.kubo-quota-saver-card.is-enabled .kubo-quota-saver-title svg {
+  color: #34d399;
+}
+
+.kubo-quota-saver-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #94a3b8;
+}
+
+.kubo-quota-saver-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 42px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(100, 116, 139, 0.35);
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.kubo-quota-saver-switch.is-on {
+  background: #10b981;
+  border-color: rgba(52, 211, 153, 0.7);
+}
+
+.kubo-quota-saver-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 0.18s ease;
+}
+
+.kubo-quota-saver-switch.is-on .kubo-quota-saver-thumb {
+  transform: translateX(18px);
+}
+
+.kubo-chat-model-whisper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #94a3b8;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  opacity: 0.55;
+  white-space: nowrap;
+  transition: opacity 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.kubo-chat-model-whisper:hover {
+  opacity: 1;
+  color: #e2e8f0;
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.kubo-chat-model-whisper.is-saver:hover,
+.fb-model-pill.is-saver {
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.kubo-new-chat-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* Modo Claro ([data-theme="light"]) */
+[data-theme="light"] .kubo-quota-saver-card {
+  background: rgba(15, 23, 42, 0.03);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+[data-theme="light"] .kubo-quota-saver-card.is-enabled {
+  background: rgba(16, 185, 129, 0.09);
+  border-color: rgba(5, 150, 105, 0.34);
+}
+
+[data-theme="light"] .kubo-quota-saver-title {
+  color: #0f172a;
+}
+
+[data-theme="light"] .kubo-quota-saver-card.is-enabled .kubo-quota-saver-title svg {
+  color: #059669;
+}
+
+[data-theme="light"] .kubo-quota-saver-desc {
+  color: #475569;
+}
+
+[data-theme="light"] .kubo-quota-saver-switch {
+  border-color: rgba(15, 23, 42, 0.18);
+  background: rgba(148, 163, 184, 0.45);
+}
+
+[data-theme="light"] .kubo-quota-saver-switch.is-on {
+  background: #059669;
+  border-color: #047857;
+}
+
+[data-theme="light"] .kubo-chat-model-whisper {
+  color: #64748b;
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+[data-theme="light"] .kubo-chat-model-whisper:hover {
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.2);
+}
+
+[data-theme="light"] .kubo-chat-model-whisper.is-saver:hover,
+[data-theme="light"] .fb-model-pill.is-saver {
+  color: #047857;
+  border-color: rgba(5, 150, 105, 0.3);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.kubo-composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+@media (max-width: 1080px) {
+  .kubo-new-chat-btn span {
+    display: none;
+  }
+}

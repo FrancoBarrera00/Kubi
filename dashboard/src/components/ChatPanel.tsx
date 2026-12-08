@@ -49,7 +49,11 @@ import {
   type TeamConfig,
   type UserUploadMeta,
 } from '../types';
-import { buildGeminiHeaders, formatModelDisplayName } from '../utils/geminiStorage';
+import {
+  buildGeminiHeaders,
+  formatModelBadgeLabel,
+  formatModelDisplayName,
+} from '../utils/geminiStorage';
 import {
   contrastTextForHex,
   getReadableAccentColor,
@@ -1392,7 +1396,7 @@ export function ChatPanel({
           body: JSON.stringify({
             botSlug: bot.slug,
             message: text,
-            history: messages.slice(-12),
+            history: messages.slice(-10),
             stream: true,
             ...(uploads.length > 0 ? { uploads } : {}),
           }),
@@ -1669,6 +1673,27 @@ export function ChatPanel({
       fullLabel: info.label,
     };
   }, [mode, activeBusyMember, lastSentHadUploads, effectiveTeamName, bot?.status.currentTask, bot?.name]);
+
+  const lastAssistantModelMeta = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.role === 'assistant' && m.modelUsed) {
+        const badge = formatModelBadgeLabel(m.modelUsed, m.routingMode);
+        const modeDesc =
+          m.routingMode === 'saver'
+            ? 'Modo Ahorro inteligente activo'
+            : m.routingMode === 'escalated'
+              ? 'Escalado automático para tarea compleja'
+              : 'Modelo seleccionado manualmente';
+        return {
+          badge,
+          title: `Última respuesta: ${formatModelDisplayName(m.modelUsed)} · ${modeDesc}`,
+          routingMode: m.routingMode,
+        };
+      }
+    }
+    return null;
+  }, [messages]);
 
   if (mode === 'direct' && !bot) {
     return (
@@ -2049,6 +2074,18 @@ export function ChatPanel({
               </button>
             )}
 
+            <button
+              type="button"
+              className="fb-header-btn kubo-compact-btn kubo-new-chat-btn"
+              onClick={() => void handleClear()}
+              disabled={messages.length === 0 || sending || clearing}
+              title="Nueva charla limpia (conserva memoria.md y archivos)"
+              aria-label="Nueva charla"
+            >
+              <RotateCcw size={12} />
+              <span>Nueva charla</span>
+            </button>
+
             <div className="kubo-clear-wrap" ref={clearWrapRef}>
               <button
                 type="button"
@@ -2174,10 +2211,16 @@ export function ChatPanel({
                       </strong>
                       {msg.modelUsed && (
                         <span
-                          className="fb-model-pill"
-                          title={`Modelo utilizado: ${msg.modelUsed}`}
+                          className={`fb-model-pill ${msg.routingMode === 'saver' ? 'is-saver' : ''}`}
+                          title={`Modelo utilizado: ${formatModelDisplayName(msg.modelUsed)}${
+                            msg.routingMode === 'saver'
+                              ? ' · Modo Ahorro'
+                              : msg.routingMode === 'escalated'
+                                ? ' · Escalado automático'
+                                : ''
+                          }`}
                         >
-                          {formatModelDisplayName(msg.modelUsed)}
+                          {formatModelBadgeLabel(msg.modelUsed, msg.routingMode)}
                         </span>
                       )}
                       <span className="fb-msg-time">{formatMsgTime(msg.timestamp)}</span>
@@ -2787,12 +2830,26 @@ export function ChatPanel({
             )}
           </form>
         </div>
-        {messages.length === 0 && (
-          <div className="fb-composer-hint">
-            <span>
-              Enter para enviar · Shift+Enter nueva línea · Ctrl+K comandos
-              {mode === 'team' ? ' · @ mencionar' : ''}
-            </span>
+        {(messages.length === 0 || lastAssistantModelMeta) && (
+          <div className="fb-composer-hint kubo-composer-footer">
+            {messages.length === 0 ? (
+              <span>
+                Enter para enviar · Shift+Enter nueva línea · Ctrl+K comandos
+                {mode === 'team' ? ' · @ mencionar' : ''}
+              </span>
+            ) : (
+              <span />
+            )}
+            {lastAssistantModelMeta && (
+              <span
+                className={`kubo-chat-model-whisper ${
+                  lastAssistantModelMeta.routingMode === 'saver' ? 'is-saver' : ''
+                }`}
+                title={lastAssistantModelMeta.title}
+              >
+                {lastAssistantModelMeta.badge}
+              </span>
+            )}
           </div>
         )}
       </div>

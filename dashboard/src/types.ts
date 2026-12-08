@@ -194,6 +194,7 @@ export interface ChatMessage {
   botSlug?: string;
   botName?: string;
   modelUsed?: string;
+  routingMode?: 'saver' | 'escalated' | 'fixed';
   text: string;
   attachments?: ChatAttachment[];
   uploads?: UserUploadMeta[];

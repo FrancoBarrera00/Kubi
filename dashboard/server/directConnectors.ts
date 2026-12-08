@@ -640,18 +640,14 @@ export function buildDirectConnectorTools(
         connectorId: 'google-workspace',
         connectorName: 'Gmail',
         name: 'gws_gmail_list_messages',
-        description:
-          'Lista correos recientes de Gmail según búsqueda (ej. "in:inbox", "is:unread", "category:promotions") marcando posibles correos basura/promociones.',
+        description: 'Lista correos recientes de Gmail según búsqueda y detecta promociones.',
         access: 'read',
         statusLabel: '✉️ Revisando tu bandeja de Gmail...',
         parameters: {
           type: 'object',
           properties: {
-            query: {
-              type: 'string',
-              description: 'Filtro de búsqueda de Gmail (por defecto "in:inbox").',
-            },
-            maxResults: { type: 'number', description: 'Cantidad máxima de hilos (1 a 25).' },
+            query: { type: 'string', description: 'Filtro Gmail (defecto "in:inbox").' },
+            maxResults: { type: 'number', description: 'Máximo de hilos (1-25).' },
           },
         },
         execute: (args) => callGoogleWorkspaceAction(repoRoot, entry, 'gmail_list_messages', args),
