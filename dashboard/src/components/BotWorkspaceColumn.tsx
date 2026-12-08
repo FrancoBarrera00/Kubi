@@ -8,6 +8,8 @@ import {
   EyeOff,
   FileSpreadsheet,
   FileText,
+  FileCode2,
+  Presentation,
   Save,
   RotateCcw,
   Check,
@@ -21,6 +23,7 @@ import {
   type ReadyFile,
 } from '../types';
 import type { ChatMode } from './LeftNavRail';
+import { getFileFormatMeta } from '../utils/fileFormatMeta';
 
 export type WorkspaceTab = 'live3d' | 'files' | 'memory';
 
@@ -405,14 +408,14 @@ export function BotWorkspaceColumn({
               <FileSpreadsheet size={24} className="ws-empty-icon" />
               <p>Todavía no hay archivos generados por este bot.</p>
               <span>
-                Cuando genere planillas `.xlsx` o reportes `.md`, aparecerán acá listos para
-                previsualizar y descargar.
+                Cuando genere archivos `.xlsx`, `.docx`, `.pptx`, `.pdf` o reportes `.md`,
+                aparecerán acá listos para descargar.
               </span>
             </div>
           ) : (
             <div className="ws-files-list">
               {botFiles.map((file) => {
-                const isXlsx = file.extension.toLowerCase() === 'xlsx';
+                const fmt = getFileFormatMeta(file.fileName);
                 const isExpanded = expandedFilePath === file.relativePath;
                 const previewText = previewCache[file.relativePath];
                 const isLoading = loadingPreviewPath === file.relativePath;
@@ -421,13 +424,17 @@ export function BotWorkspaceColumn({
                   <article key={file.relativePath} className="ws-file-card">
                     <div className="ws-file-row">
                       <div className="ws-file-main">
-                        <span className={`ext-pill ${file.extension.toLowerCase()}`}>
-                          {isXlsx ? (
+                        <span className={`ext-pill ${fmt.variant}`} title={fmt.label}>
+                          {fmt.iconKind === 'spreadsheet' ? (
                             <FileSpreadsheet size={12} />
+                          ) : fmt.iconKind === 'presentation' ? (
+                            <Presentation size={12} />
+                          ) : fmt.iconKind === 'code' ? (
+                            <FileCode2 size={12} />
                           ) : (
                             <FileText size={12} />
                           )}
-                          {file.extension}
+                          {fmt.shortLabel}
                         </span>
                         <div className="ws-file-texts">
                           <strong title={file.fileName}>{file.fileName}</strong>

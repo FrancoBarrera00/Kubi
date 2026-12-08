@@ -518,6 +518,26 @@ body,
   color: #6ee7b7;
 }
 
+.ext-pill.docx {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+
+.ext-pill.pptx {
+  background: rgba(249, 115, 22, 0.2);
+  color: #fdba74;
+}
+
+.ext-pill.pdf {
+  background: rgba(244, 63, 94, 0.2);
+  color: #fda4af;
+}
+
+.ext-pill.neutral {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
 .tray-item-text {
   display: flex;
   flex-direction: column;
@@ -2855,16 +2875,80 @@ body,
   flex-shrink: 0;
 }
 
-.fb-attachment-badge.sheet {
+.fb-attachment-badge.sheet,
+.fb-attachment-badge.xlsx {
   background: rgba(16, 185, 129, 0.15);
-  border: 1px solid rgba(16, 185, 129, 0.32);
+  border: 1px solid rgba(16, 185, 129, 0.34);
   color: #34d399;
 }
 
-.fb-attachment-badge.doc {
-  background: rgba(56, 189, 248, 0.14);
-  border: 1px solid rgba(56, 189, 248, 0.3);
-  color: #7dd3fc;
+.fb-attachment-badge.doc,
+.fb-attachment-badge.docx {
+  background: rgba(59, 130, 246, 0.15);
+  border: 1px solid rgba(59, 130, 246, 0.34);
+  color: #60a5fa;
+}
+
+.fb-attachment-badge.pptx {
+  background: rgba(249, 115, 22, 0.15);
+  border: 1px solid rgba(249, 115, 22, 0.34);
+  color: #fb923c;
+}
+
+.fb-attachment-badge.pdf {
+  background: rgba(244, 63, 94, 0.15);
+  border: 1px solid rgba(244, 63, 94, 0.34);
+  color: #fb7185;
+}
+
+.fb-attachment-badge.neutral {
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #cbd5e1;
+}
+
+.fb-attachment-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.fb-format-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.fb-format-tag.xlsx {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+
+.fb-format-tag.docx {
+  background: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+}
+
+.fb-format-tag.pptx {
+  background: rgba(249, 115, 22, 0.16);
+  color: #fb923c;
+}
+
+.fb-format-tag.pdf {
+  background: rgba(244, 63, 94, 0.16);
+  color: #fb7185;
+}
+
+.fb-format-tag.neutral {
+  background: rgba(148, 163, 184, 0.15);
+  color: #cbd5e1;
 }
 
 .fb-attachment-texts {
@@ -5719,6 +5803,41 @@ body,
 }
 
 [data-theme="light"] .fb-attachment-texts span {
+  color: #475569;
+}
+
+[data-theme="light"] .fb-attachment-badge.xlsx,
+[data-theme="light"] .fb-format-tag.xlsx,
+[data-theme="light"] .ext-pill.xlsx {
+  background: rgba(16, 185, 129, 0.13);
+  color: #047857;
+}
+
+[data-theme="light"] .fb-attachment-badge.docx,
+[data-theme="light"] .fb-format-tag.docx,
+[data-theme="light"] .ext-pill.docx {
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+}
+
+[data-theme="light"] .fb-attachment-badge.pptx,
+[data-theme="light"] .fb-format-tag.pptx,
+[data-theme="light"] .ext-pill.pptx {
+  background: rgba(234, 88, 12, 0.12);
+  color: #c2410c;
+}
+
+[data-theme="light"] .fb-attachment-badge.pdf,
+[data-theme="light"] .fb-format-tag.pdf,
+[data-theme="light"] .ext-pill.pdf {
+  background: rgba(225, 29, 72, 0.12);
+  color: #be123c;
+}
+
+[data-theme="light"] .fb-attachment-badge.neutral,
+[data-theme="light"] .fb-format-tag.neutral,
+[data-theme="light"] .ext-pill.neutral {
+  background: rgba(15, 23, 42, 0.07);
   color: #475569;
 }
 

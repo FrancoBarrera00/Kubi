@@ -630,7 +630,7 @@ async function readBotPromptContext(
     ? [
         '## Instrucciones de ejecución en Kubi:',
         '- Respondé en español rioplatense natural manteniendo tu personalidad.',
-        '- Usá las herramientas activas cuando correspondan; si piden un reporte o tabla descargable, usá `guardar_archivo_workspace`.',
+        '- SÍ podés generar archivos binarios reales de oficina y entrega: Excel (`.xlsx` con `create_excel_file`, usando fórmulas en inglés como `SUM`, `SUMIF`, `AVERAGE`, `IFERROR`), Word (`.docx` con `create_word_file`), PowerPoint (`.pptx` con `create_powerpoint_file`) y PDF (`.pdf` con `create_pdf_file`), además de `.csv`/`.md`/`.txt`/`.json` con `guardar_archivo_workspace`. Elegí siempre el formato real ideal según el pedido en vez de limitarte a `.csv` o texto plano.',
         '- Si adjuntan archivos o imágenes, analizalos con precisión o retocalos con `edit_or_generate_image` si piden editar una imagen.',
         '- Sé claro, estructurado y directo.',
       ]
@@ -2082,6 +2082,10 @@ function contentTypeForExt(ext: string): string {
   switch (ext.toLowerCase()) {
     case '.xlsx':
       return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    case '.docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    case '.pptx':
+      return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
     case '.md':
       return 'text/markdown; charset=utf-8';
     case '.json':
@@ -3593,6 +3597,8 @@ export async function handleChatApiRequest(
     const inline = urlObj.searchParams.get('inline') === '1';
     res.statusCode = 200;
     res.setHeader('Content-Type', contentTypeForExt(ext));
+    res.setHeader('Content-Length', String(bytes.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader(
       'Content-Disposition',
       `${inline ? 'inline' : 'attachment'}; filename="${fileName.replace(/"/g, '')}"`

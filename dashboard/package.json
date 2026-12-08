@@ -11,7 +11,11 @@
   "dependencies": {
     "@google/genai": "^3.7.0",
     "@modelcontextprotocol/sdk": "^1.25.2",
+    "docx": "^9.16.2",
+    "exceljs": "^4.4.0",
     "lucide-react": "^0.468.0",
+    "pdfkit": "^0.21.0",
+    "pptxgenjs": "^4.0.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "three": "^0.170.0",
@@ -19,6 +23,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "@types/pdfkit": "^0.17.7",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/three": "^0.170.0",

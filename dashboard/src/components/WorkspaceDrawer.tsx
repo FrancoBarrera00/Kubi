@@ -7,6 +7,8 @@ import {
   EyeOff,
   FileSpreadsheet,
   FileText,
+  FileCode2,
+  Presentation,
   Save,
   Check,
   Loader2,
@@ -17,6 +19,7 @@ import type { BotInfo, ReadyFile, TeamConfig } from '../types';
 import type { ChatMode } from './LeftNavRail';
 import { BotAvatar, TeamBotAvatar } from './BotAvatar';
 import { isPreviewableFile, type PreviewFileTarget } from './FilePreviewModal';
+import { getFileFormatMeta } from '../utils/fileFormatMeta';
 
 export type DrawerTab = 'files' | 'memory';
 
@@ -460,17 +463,18 @@ export function WorkspaceDrawer({
                 <FileSpreadsheet size={24} className="ws-empty-icon" />
                 <p>Todavía no hay archivos generados acá.</p>
                 <span>
-                  Cuando {mode === 'team' ? 'el equipo' : bot?.name ?? 'el bot'} genere planillas{' '}
+                  Cuando {mode === 'team' ? 'el equipo' : bot?.name ?? 'el bot'} genere archivos{' '}
                   <code className="ws-ext-chip">.xlsx</code>,{' '}
-                  <code className="ws-ext-chip">.csv</code> o reportes{' '}
-                  <code className="ws-ext-chip">.md</code>, aparecerán listos para previsualizar y
-                  descargar.
+                  <code className="ws-ext-chip">.docx</code>,{' '}
+                  <code className="ws-ext-chip">.pptx</code>,{' '}
+                  <code className="ws-ext-chip">.pdf</code> o reportes{' '}
+                  <code className="ws-ext-chip">.md</code>, aparecerán listos para descargar.
                 </span>
               </div>
             ) : (
               <div className="ws-files-list">
                 {files.map((file) => {
-                  const isXlsx = file.extension.toLowerCase() === 'xlsx';
+                  const fmt = getFileFormatMeta(file.fileName);
                   const isExpanded = expandedFilePath === file.relativePath;
                   const previewText = previewCache[file.relativePath];
                   const isLoading = loadingPreviewPath === file.relativePath;
@@ -479,9 +483,17 @@ export function WorkspaceDrawer({
                     <article key={file.relativePath} className="ws-file-card">
                       <div className="ws-file-row">
                         <div className="ws-file-main">
-                          <span className={`ext-pill ${file.extension.toLowerCase()}`}>
-                            {isXlsx ? <FileSpreadsheet size={12} /> : <FileText size={12} />}
-                            {file.extension}
+                          <span className={`ext-pill ${fmt.variant}`} title={fmt.label}>
+                            {fmt.iconKind === 'spreadsheet' ? (
+                              <FileSpreadsheet size={12} />
+                            ) : fmt.iconKind === 'presentation' ? (
+                              <Presentation size={12} />
+                            ) : fmt.iconKind === 'code' ? (
+                              <FileCode2 size={12} />
+                            ) : (
+                              <FileText size={12} />
+                            )}
+                            {fmt.shortLabel}
                           </span>
                           <div className="ws-file-texts">
                             <strong title={file.fileName}>{file.fileName}</strong>
@@ -498,7 +510,15 @@ export function WorkspaceDrawer({
                             type="button"
                             className={`mini-btn ${isExpanded ? 'active-mini' : ''}`}
                             onClick={() => void handleTogglePreview(file)}
-                            title={isExpanded ? 'Ocultar vista previa' : 'Vista previa rápida'}
+                            title={
+                              fmt.isBinaryOffice
+                                ? isExpanded
+                                  ? 'Ocultar resumen del archivo'
+                                  : 'Ver resumen del archivo'
+                                : isExpanded
+                                  ? 'Ocultar vista previa'
+                                  : 'Vista previa rápida'
+                            }
                           >
                             {isExpanded ? <EyeOff size={13} /> : <Eye size={13} />}
                           </button>

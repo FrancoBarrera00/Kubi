@@ -26,6 +26,13 @@ import {
   editOrGenerateImageWithNanoBanana,
   type InlineImageInput,
 } from './tools/nanoBanana';
+import {
+  createExcelFile,
+  createPdfFile,
+  createPowerPointFile,
+  createWordFile,
+  type OfficeGenerationResult,
+} from './officeGenerators';
 
 export interface BotToolPermissions {
   googleSearch?: boolean;
@@ -310,6 +317,11 @@ export interface TurnToolIntent {
   needsWebOrYoutube: boolean;
   needsTasksOrCode: boolean;
   needsWorkspaceFiles: boolean;
+  needsExcel: boolean;
+  needsWord: boolean;
+  needsPowerPoint: boolean;
+  needsPdf: boolean;
+  needsGenericDeliverable: boolean;
   needsCustomMcp: boolean;
   isGeneralChat: boolean;
   isComplexToolIntent: boolean;
@@ -390,6 +402,28 @@ export function classifyTurnToolIntent(params: {
       msg
     );
 
+  const needsExcel =
+    /\b(?:excel|xlsx|sheet[s]?|planilla[s]?|gastos|presupuesto[s]?|tabla[s]?|dashboard)\b/i.test(
+      msg
+    );
+
+  const needsWord =
+    /\b(?:word|docx|documento[s]?|informe[s]?|contrato[s]?|carta[s]?|doc)\b/i.test(msg);
+
+  const needsPowerPoint =
+    /\b(?:powerpoint|pptx|presentaci[oó]n(?:es)?|diapositivas?|slides?|pitch)\b/i.test(msg);
+
+  const needsPdf =
+    /\b(?:pdf|comprobante[s]?|reporte[s]?|resumen\s+descargable|cv|curr[ií]culum)\b/i.test(msg);
+
+  const needsGenericDeliverable =
+    /\b(?:archivo\s+descargable|descargable|entregable|exportar|(?:armame|creame|generame|haceme|preparame)\s+(?:un\s+)?archivo)\b/i.test(
+      msg
+    );
+
+  const needsOfficeAny =
+    needsExcel || needsWord || needsPowerPoint || needsPdf || needsGenericDeliverable;
+
   const needsWorkspaceFiles =
     isTeamMode ||
     hasAttachments ||
@@ -412,6 +446,7 @@ export function classifyTurnToolIntent(params: {
     needsWebOrYoutube ||
     needsTasksOrCode ||
     needsWorkspaceFiles ||
+    needsOfficeAny ||
     needsCustomMcp
   );
 
@@ -439,6 +474,11 @@ export function classifyTurnToolIntent(params: {
     needsWebOrYoutube,
     needsTasksOrCode,
     needsWorkspaceFiles,
+    needsExcel,
+    needsWord,
+    needsPowerPoint,
+    needsPdf,
+    needsGenericDeliverable,
     needsCustomMcp,
     isGeneralChat,
     isComplexToolIntent,
@@ -539,6 +579,287 @@ export async function buildTurnToolSuite(params: {
         execute: (args, ctx) => ctx.executeLegacyWorkspaceTool(legacy.name, args),
       });
     }
+  }
+
+  // 1b. Suite de Documentos Office (.xlsx, .docx, .pptx) y PDF (.pdf)
+  const officeAllowed = perms.localPc !== false;
+  const hasSpecificOffice =
+    intent.needsExcel || intent.needsWord || intent.needsPowerPoint || intent.needsPdf;
+  const injectAllOffice = !filterByIntent || (!hasSpecificOffice && intent.needsGenericDeliverable);
+  const wantExcel = officeAllowed && (injectAllOffice || intent.needsExcel);
+  const wantWord = officeAllowed && (injectAllOffice || intent.needsWord);
+  const wantPowerPoint = officeAllowed && (injectAllOffice || intent.needsPowerPoint);
+  const wantPdf = officeAllowed && (injectAllOffice || intent.needsPdf);
+  const activeOfficeTools: string[] = [];
+
+  const emitOfficeAttachment = (
+    res: OfficeGenerationResult,
+    ctx: UnifiedToolExecutionContext
+  ): Record<string, unknown> => {
+    if (res.ok && res.fileName && res.downloadUrl && res.relativePath) {
+      ctx.onAttachment({
+        botSlug: ctx.botSlug,
+        fileName: res.fileName,
+        downloadUrl: res.downloadUrl,
+        relativePath: res.relativePath,
+        summary: res.summary,
+        mimeType: res.mimeType,
+      });
+    }
+    return res as unknown as Record<string, unknown>;
+  };
+
+  if (wantExcel) {
+    activeOfficeTools.push('create_excel_file');
+    toolsMap.set('create_excel_file', {
+      name: 'create_excel_file',
+      description:
+        'Genera un Excel (.xlsx) real con hojas estilizadas, fórmulas en inglés (SUM, SUMIF, AVERAGE) y formatos moneda/porcentaje.',
+      parameters: {
+        type: 'object',
+        properties: {
+          filename: { type: 'string', description: 'Nombre del archivo (ej. Presupuesto_2026.xlsx).' },
+          sheets: {
+            type: 'array',
+            description: 'Hojas del libro Excel.',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string', description: 'Nombre de la pestaña.' },
+                columns: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: 'Encabezados de columna.',
+                },
+                rows: {
+                  type: 'array',
+                  description: 'Filas de datos (celdas que empiecen con "=" se guardan como fórmula real en inglés).',
+                  items: { type: 'array' },
+                },
+                currencyColumns: {
+                  type: 'array',
+                  description: 'Índices (0-based) o nombres de columnas con formato moneda.',
+                },
+                percentColumns: {
+                  type: 'array',
+                  description: 'Índices (0-based) o nombres de columnas con formato porcentaje.',
+                },
+                themeColor: { type: 'string', description: 'Color hex de cabecera (defecto #1E293B).' },
+              },
+              required: ['name', 'columns', 'rows'],
+            },
+          },
+        },
+        required: ['filename', 'sheets'],
+      },
+      access: 'read',
+      connectorName: 'Documentos Office',
+      statusLabel: () => '📊 Generando archivo Excel (.xlsx)...',
+      execute: async (args, ctx) => {
+        const res = await createExcelFile(ctx.botsDir, ctx.botSlug, args);
+        return emitOfficeAttachment(res, ctx);
+      },
+    });
+  }
+
+  if (wantWord) {
+    activeOfficeTools.push('create_word_file');
+    toolsMap.set('create_word_file', {
+      name: 'create_word_file',
+      description:
+        'Genera un documento Word (.docx) real con títulos, párrafos, viñetas, tablas y notas destacadas.',
+      parameters: {
+        type: 'object',
+        properties: {
+          filename: { type: 'string', description: 'Nombre del archivo (ej. Informe_Mensual.docx).' },
+          title: { type: 'string', description: 'Título principal H1.' },
+          subtitle: { type: 'string', description: 'Subtítulo o bajada opcional.' },
+          sections: {
+            type: 'array',
+            description: 'Secciones del documento.',
+            items: {
+              type: 'object',
+              properties: {
+                heading: { type: 'string', description: 'Subtítulo H2.' },
+                paragraphs: { type: 'array', items: { type: 'string' } },
+                bullets: { type: 'array', items: { type: 'string' } },
+                table: {
+                  type: 'object',
+                  properties: {
+                    headers: { type: 'array', items: { type: 'string' } },
+                    rows: { type: 'array', items: { type: 'array' } },
+                  },
+                },
+                callout: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string' },
+                    text: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+        },
+        required: ['filename', 'title', 'sections'],
+      },
+      access: 'read',
+      connectorName: 'Documentos Office',
+      statusLabel: () => '📝 Generando documento Word (.docx)...',
+      execute: async (args, ctx) => {
+        const res = await createWordFile(ctx.botsDir, ctx.botSlug, args);
+        return emitOfficeAttachment(res, ctx);
+      },
+    });
+  }
+
+  if (wantPowerPoint) {
+    activeOfficeTools.push('create_powerpoint_file');
+    toolsMap.set('create_powerpoint_file', {
+      name: 'create_powerpoint_file',
+      description:
+        'Genera una presentación PowerPoint (.pptx) 16:9 con portadas, viñetas, columnas, KPIs y tablas.',
+      parameters: {
+        type: 'object',
+        properties: {
+          filename: { type: 'string', description: 'Nombre del archivo (ej. Pitch_Comercial.pptx).' },
+          title: { type: 'string', description: 'Título principal.' },
+          subtitle: { type: 'string', description: 'Subtítulo opcional.' },
+          theme: {
+            type: 'string',
+            enum: ['dark', 'light', 'corporate'],
+            description: 'Tema visual de la presentación.',
+          },
+          slides: {
+            type: 'array',
+            description: 'Diapositivas de la presentación.',
+            items: {
+              type: 'object',
+              properties: {
+                layout: {
+                  type: 'string',
+                  enum: ['title', 'bullets', 'two_column', 'kpi', 'table'],
+                },
+                heading: { type: 'string' },
+                subheading: { type: 'string' },
+                bullets: { type: 'array', items: { type: 'string' } },
+                leftColumn: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string' },
+                    bullets: { type: 'array', items: { type: 'string' } },
+                  },
+                },
+                rightColumn: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string' },
+                    bullets: { type: 'array', items: { type: 'string' } },
+                  },
+                },
+                kpis: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      label: { type: 'string' },
+                      value: { type: 'string' },
+                      detail: { type: 'string' },
+                    },
+                  },
+                },
+                table: {
+                  type: 'object',
+                  properties: {
+                    headers: { type: 'array', items: { type: 'string' } },
+                    rows: { type: 'array', items: { type: 'array' } },
+                  },
+                },
+                speakerNotes: { type: 'string' },
+              },
+              required: ['layout', 'heading'],
+            },
+          },
+        },
+        required: ['filename', 'title', 'slides'],
+      },
+      access: 'read',
+      connectorName: 'Documentos Office',
+      statusLabel: () => '📽️ Generando presentación PowerPoint (.pptx)...',
+      execute: async (args, ctx) => {
+        const res = await createPowerPointFile(ctx.botsDir, ctx.botSlug, args);
+        return emitOfficeAttachment(res, ctx);
+      },
+    });
+  }
+
+  if (wantPdf) {
+    activeOfficeTools.push('create_pdf_file');
+    toolsMap.set('create_pdf_file', {
+      name: 'create_pdf_file',
+      description:
+        'Genera un PDF (.pdf) A4 prolijo con cabecera, secciones, tablas paginadas y bloque de totales.',
+      parameters: {
+        type: 'object',
+        properties: {
+          filename: { type: 'string', description: 'Nombre del archivo (ej. Presupuesto.pdf).' },
+          title: { type: 'string', description: 'Título principal.' },
+          subtitle: { type: 'string', description: 'Subtítulo opcional.' },
+          metadata: {
+            type: 'object',
+            properties: {
+              author: { type: 'string' },
+              date: { type: 'string' },
+              subject: { type: 'string' },
+            },
+          },
+          sections: {
+            type: 'array',
+            description: 'Secciones del PDF.',
+            items: {
+              type: 'object',
+              properties: {
+                heading: { type: 'string' },
+                paragraphs: { type: 'array', items: { type: 'string' } },
+                bullets: { type: 'array', items: { type: 'string' } },
+                table: {
+                  type: 'object',
+                  properties: {
+                    headers: { type: 'array', items: { type: 'string' } },
+                    rows: { type: 'array', items: { type: 'array' } },
+                  },
+                },
+                summaryBlock: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string' },
+                    items: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          label: { type: 'string' },
+                          value: { type: 'string' },
+                          highlight: { type: 'boolean' },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        required: ['filename', 'title', 'sections'],
+      },
+      access: 'read',
+      connectorName: 'Documentos Office',
+      statusLabel: () => '📄 Generando documento PDF (.pdf)...',
+      execute: async (args, ctx) => {
+        const res = await createPdfFile(ctx.botsDir, ctx.botSlug, args);
+        return emitOfficeAttachment(res, ctx);
+      },
+    });
   }
 
   // 2. Bloque 1: Herramientas Locales de PC (CPU/GPU/RAM/Discos + Inspección y Orden de Carpetas)
@@ -907,6 +1228,11 @@ export async function buildTurnToolSuite(params: {
       : '',
     loadLocalPc
       ? '- PC local activa: `get_pc_specs`, `inspect_folder` y `organize_or_move_files` (con confirmación visual).'
+      : '',
+    activeOfficeTools.length > 0
+      ? `- Documentos Office/PDF reales activos: ${activeOfficeTools
+          .map((t) => `\`${t}\``)
+          .join(', ')}. Usalos para entregar binarios reales (.xlsx con fórmulas en inglés como SUM/SUMIF/AVERAGE/IFERROR, .docx, .pptx o .pdf) en vez de limitarte a texto plano o .csv.`
       : '',
     loadWebYoutube ? '- Web y YouTube activos: `web_fetch` y `youtube_research`.' : '',
     loadImageGen ? '- Nano Banana 2.1 activo: `edit_or_generate_image`.' : '',

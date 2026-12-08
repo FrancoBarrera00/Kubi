@@ -4,6 +4,8 @@ import {
   Trash2,
   FileSpreadsheet,
   FileText,
+  FileCode2,
+  Presentation,
   Download,
   FolderOpen,
   Brain,
@@ -91,6 +93,7 @@ import {
 } from './ChatStickersLayer';
 import { MarkdownText } from './MarkdownText';
 import { isPreviewableFile, type PreviewFileTarget } from './FilePreviewModal';
+import { getFileFormatMeta } from '../utils/fileFormatMeta';
 import type { DrawerTab } from './WorkspaceDrawer';
 
 interface ChatPanelProps {
@@ -324,7 +327,7 @@ function resolveMessageDownloads(
   }
 
   const fileMatches = msg.text.match(
-    /[A-Za-z0-9_ÁÉÍÓÚáéíóúñÑ.-]+\.(?:xlsx|md|csv|pdf|txt|json|html|png|jpg|jpeg|webp)\b/gi
+    /[A-Za-z0-9_ÁÉÍÓÚáéíóúñÑ.-]+\.(?:xlsx|docx|pptx|md|csv|pdf|txt|json|html|png|jpg|jpeg|webp)\b/gi
   );
   if (!fileMatches) return Array.from(merged.values());
 
@@ -2381,7 +2384,6 @@ export function ChatPanel({
                             const ext = att.fileName.includes('.')
                               ? att.fileName.split('.').pop()!.toUpperCase()
                               : 'FILE';
-                            const isSpreadsheet = ext === 'XLSX' || ext === 'CSV';
                             const isImageFile = ['PNG', 'JPG', 'JPEG', 'WEBP'].includes(ext);
 
                             if (isImageFile) {
@@ -2423,22 +2425,32 @@ export function ChatPanel({
                               );
                             }
 
+                            const fmt = getFileFormatMeta(att.fileName);
+
                             return (
-                              <div key={att.downloadUrl} className="fb-attachment-card">
+                              <div
+                                key={att.downloadUrl}
+                                className={`fb-attachment-card fmt-${fmt.variant}`}
+                              >
                                 <div className="fb-attachment-left">
-                                  <span
-                                    className={`fb-attachment-badge ${
-                                      isSpreadsheet ? 'sheet' : 'doc'
-                                    }`}
-                                  >
-                                    {isSpreadsheet ? (
+                                  <span className={`fb-attachment-badge ${fmt.variant}`}>
+                                    {fmt.iconKind === 'spreadsheet' ? (
                                       <FileSpreadsheet size={16} />
+                                    ) : fmt.iconKind === 'presentation' ? (
+                                      <Presentation size={16} />
+                                    ) : fmt.iconKind === 'code' ? (
+                                      <FileCode2 size={16} />
                                     ) : (
                                       <FileText size={16} />
                                     )}
                                   </span>
                                   <div className="fb-attachment-texts">
-                                    <strong>{att.fileName}</strong>
+                                    <div className="fb-attachment-name-row">
+                                      <strong>{att.fileName}</strong>
+                                      <span className={`fb-format-tag ${fmt.variant}`}>
+                                        {fmt.label}
+                                      </span>
+                                    </div>
                                     <span>
                                       {att.summary
                                         ? att.summary

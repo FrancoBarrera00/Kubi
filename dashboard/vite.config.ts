@@ -15,6 +15,7 @@ import {
   removeBotFromTeams,
 } from './server/chatApi';
 import { normalizeBotToolPermissions } from './server/toolRegistry';
+import { inspectExcelSummary } from './server/officeGenerators';
 
 const PALETTE = [
   '#38BDF8',
@@ -200,9 +201,11 @@ const VALID_STATES = new Set([
 
 const DELIVERABLE_EXTENSIONS = new Set([
   '.xlsx',
+  '.docx',
+  '.pptx',
+  '.pdf',
   '.md',
   '.csv',
-  '.pdf',
   '.txt',
   '.json',
   '.html',
@@ -1089,29 +1092,49 @@ function botsLiveApiPlugin(): Plugin {
         const ext = path.extname(target).toLowerCase();
         let content = '';
         if (ext === '.xlsx') {
-          const balancePath = path.join(path.dirname(target), 'ultimo_balance.json');
           try {
-            const bal = JSON.parse(await fs.readFile(balancePath, 'utf-8')) as Record<
-              string,
-              unknown
-            >;
-            content = [
-              `Planilla Excel: ${path.basename(target)}`,
-              `Mes: ${String(bal.mes ?? '-')}`,
-              `-----------------------------------------`,
-              `Sueldo Neto:          ${formatArs(bal.sueldo)}`,
-              `Gastos Fijos:         ${formatArs(bal.gastos_fijos)}`,
-              `Gastos Variables:     ${formatArs(bal.gastos_variables)}`,
-              `Total Gastos:         ${formatArs(bal.gastos_totales)}`,
-              `Sobrante Invertible:  ${formatArs(bal.sobrante_mensual)} (${String(
-                bal.porcentaje_ahorro ?? 0
-              )}% de ahorro)`,
-              ``,
-              `Ubicación: ${relPath}`,
-            ].join('\n');
+            content = await inspectExcelSummary(target);
           } catch {
-            content = `Archivo Excel listo en: ${relPath}\n(Hacé clic en "Abrir carpeta" para abrirlo en Microsoft Excel.)`;
+            const balancePath = path.join(path.dirname(target), 'ultimo_balance.json');
+            try {
+              const bal = JSON.parse(await fs.readFile(balancePath, 'utf-8')) as Record<
+                string,
+                unknown
+              >;
+              content = [
+                `Planilla Excel: ${path.basename(target)}`,
+                `Mes: ${String(bal.mes ?? '-')}`,
+                `-----------------------------------------`,
+                `Sueldo Neto:          ${formatArs(bal.sueldo)}`,
+                `Gastos Fijos:         ${formatArs(bal.gastos_fijos)}`,
+                `Gastos Variables:     ${formatArs(bal.gastos_variables)}`,
+                `Total Gastos:         ${formatArs(bal.gastos_totales)}`,
+                `Sobrante Invertible:  ${formatArs(bal.sobrante_mensual)} (${String(
+                  bal.porcentaje_ahorro ?? 0
+                )}% de ahorro)`,
+                ``,
+                `Ubicación: ${relPath}`,
+              ].join('\n');
+            } catch {
+              content = `Archivo Excel listo en: ${relPath}\nUsá "Descargar" para abrirlo en Microsoft Excel o Google Sheets.`;
+            }
           }
+        } else if (ext === '.docx' || ext === '.pptx' || ext === '.pdf') {
+          const stat = await fs.stat(target);
+          const sizeKb = Math.max(1, Math.round(stat.size / 1024));
+          const labelByExt: Record<string, string> = {
+            '.docx': 'Documento Word (.docx) — Microsoft Word / Google Docs',
+            '.pptx': 'Presentación PowerPoint (.pptx) — PowerPoint / Google Slides',
+            '.pdf': 'Documento PDF (.pdf) — Listo para leer o imprimir',
+          };
+          content = [
+            `${labelByExt[ext]}`,
+            `Archivo: ${path.basename(target)}`,
+            `Tamaño: ${sizeKb} KB`,
+            `Ubicación: ${relPath}`,
+            '',
+            'Formato binario listo para abrir en su aplicación correspondiente. Hacé clic en "Descargar" o "Abrir carpeta".',
+          ].join('\n');
         } else {
           content = await fs.readFile(target, 'utf-8');
         }
