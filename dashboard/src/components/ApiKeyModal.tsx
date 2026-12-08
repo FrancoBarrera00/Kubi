@@ -406,6 +406,9 @@ export function ApiKeyModal({
     setError(null);
     setTestResult(null);
 
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 25_000);
+
     try {
       const trimmedKey = apiKey.trim();
       const selectedModel = model || DEFAULT_GEMINI_MODEL;
@@ -420,16 +423,26 @@ export function ApiKeyModal({
           apiKey: trimmedKey || undefined,
           model: selectedModel,
         }),
+        signal: controller.signal,
       });
 
-      const data = (await res.json()) as {
+      let data: {
         ok?: boolean;
         model?: string;
         fallbackUsed?: boolean;
         retried?: boolean;
         latencyMs?: number;
         error?: string;
-      };
+      } = {};
+      try {
+        data = (await res.json()) as typeof data;
+      } catch {
+        setTestResult({
+          ok: false,
+          message: 'El servidor local de Kubi está iniciando, esperá 3 segundos y probá de nuevo.',
+        });
+        return;
+      }
 
       if (!res.ok || !data.ok) {
         setTestResult({
@@ -440,19 +453,32 @@ export function ApiKeyModal({
       }
 
       const resolvedModel = data.model || selectedModel;
-      const retryTag = data.retried ? ' (tras 1 reintento)' : '';
+      const fallbackTag = data.fallbackUsed ? ' (respaldo automático)' : '';
+      const retryTag = data.retried && !data.fallbackUsed ? ' (tras 1 reintento)' : '';
       setTestResult({
         ok: true,
         message: `Conectado correctamente · Respondió: ${formatModelDisplayName(
           resolvedModel
-        )}${retryTag} · ${data.latencyMs ?? 0}ms`,
+        )}${fallbackTag}${retryTag} · ${data.latencyMs ?? 0}ms`,
       });
     } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      const rawMsg = err instanceof Error ? err.message : '';
+      const isServerBooting =
+        !isAbort &&
+        (err instanceof TypeError ||
+          /failed to fetch|networkerror|load failed|fetch/i.test(rawMsg));
+
       setTestResult({
         ok: false,
-        message: err instanceof Error ? err.message : 'Error de red probando Gemini API.',
+        message: isAbort
+          ? 'La prueba tardó demasiado (timeout). Verificá tu conexión a internet y probá de nuevo.'
+          : isServerBooting
+            ? 'El servidor local de Kubi está iniciando, esperá 3 segundos y probá de nuevo.'
+            : rawMsg || 'Error de red probando Gemini API.',
       });
     } finally {
+      window.clearTimeout(timeoutId);
       setTesting(false);
     }
   };

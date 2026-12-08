@@ -560,6 +560,280 @@ export async function testDirectConnectorConnection(
   }
 }
 
+function formatIsoDateTimeEs(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const weekday = new Intl.DateTimeFormat('es-AR', { weekday: 'short' })
+    .format(d)
+    .replace(/\.$/, '');
+  const capWeekday = weekday.charAt(0).toUpperCase() + weekday.slice(1);
+  const day = d.getDate();
+  const month = new Intl.DateTimeFormat('es-AR', { month: 'short' })
+    .format(d)
+    .replace(/\.$/, '');
+  const year = d.getFullYear();
+  const time = new Intl.DateTimeFormat('es-AR', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(d);
+  return `${capWeekday} ${day} ${month} ${year} · ${time} hs`;
+}
+
+function formatCalendarPreviewLines(args: Record<string, unknown>): string[] {
+  const startRaw = String(args.startIso ?? '').trim();
+  const endRaw = typeof args.endIso === 'string' ? args.endIso.trim() : '';
+  const startDate = startRaw ? new Date(startRaw) : null;
+  const endDate = endRaw ? new Date(endRaw) : null;
+  const lines: string[] = [];
+
+  if (startDate && !Number.isNaN(startDate.getTime())) {
+    if (endDate && !Number.isNaN(endDate.getTime())) {
+      const sameDay =
+        startDate.getFullYear() === endDate.getFullYear() &&
+        startDate.getMonth() === endDate.getMonth() &&
+        startDate.getDate() === endDate.getDate();
+      if (sameDay) {
+        const weekday = new Intl.DateTimeFormat('es-AR', { weekday: 'short' })
+          .format(startDate)
+          .replace(/\.$/, '');
+        const capWeekday = weekday.charAt(0).toUpperCase() + weekday.slice(1);
+        const month = new Intl.DateTimeFormat('es-AR', { month: 'short' })
+          .format(startDate)
+          .replace(/\.$/, '');
+        const startTime = new Intl.DateTimeFormat('es-AR', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).format(startDate);
+        const endTime = new Intl.DateTimeFormat('es-AR', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).format(endDate);
+        lines.push(
+          `Horario: ${capWeekday} ${startDate.getDate()} ${month} ${startDate.getFullYear()} · ${startTime} a ${endTime} hs`
+        );
+      } else {
+        lines.push(`Inicio: ${formatIsoDateTimeEs(startRaw)}`);
+        lines.push(`Fin: ${formatIsoDateTimeEs(endRaw)}`);
+      }
+    } else {
+      lines.push(`Horario: ${formatIsoDateTimeEs(startRaw)}`);
+    }
+  } else if (startRaw) {
+    lines.push(`Inicio: ${startRaw}`);
+  }
+
+  if (args.location) lines.push(`Lugar: ${String(args.location)}`);
+  if (args.description) lines.push(`Notas: ${String(args.description)}`);
+  return lines;
+}
+
+function parseInlineNotionRichText(text: string): Array<Record<string, unknown>> {
+  const clean = text.slice(0, 1900);
+  const tokens = clean.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g).filter(Boolean);
+  if (tokens.length === 0) {
+    return [{ type: 'text', text: { content: '' } }];
+  }
+  return tokens.map((tok) => {
+    if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
+      return {
+        type: 'text',
+        text: { content: tok.slice(2, -2) },
+        annotations: { bold: true },
+      };
+    }
+    if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
+      return {
+        type: 'text',
+        text: { content: tok.slice(1, -1) },
+        annotations: { code: true },
+      };
+    }
+    if (tok.startsWith('*') && tok.endsWith('*') && tok.length > 2) {
+      return {
+        type: 'text',
+        text: { content: tok.slice(1, -1) },
+        annotations: { italic: true },
+      };
+    }
+    return { type: 'text', text: { content: tok } };
+  });
+}
+
+function parseMarkdownToNotionBlocks(markdown: string): Array<Record<string, unknown>> {
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const blocks: Array<Record<string, unknown>> = [];
+  let i = 0;
+
+  while (i < lines.length && blocks.length < 95) {
+    const rawLine = lines[i];
+    const line = rawLine.trim();
+    if (!line) {
+      i += 1;
+      continue;
+    }
+
+    // Divisor
+    if (/^(?:---+|\*\*\*+|___+)$/.test(line)) {
+      blocks.push({ object: 'block', type: 'divider', divider: {} });
+      i += 1;
+      continue;
+    }
+
+    // Tabla Markdown (| col1 | col2 |)
+    if (line.startsWith('|') && line.endsWith('|')) {
+      const tableLines: string[] = [];
+      while (i < lines.length) {
+        const t = lines[i].trim();
+        if (t.startsWith('|') && t.endsWith('|')) {
+          tableLines.push(t);
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      const parsedRows = tableLines
+        .filter((tl) => !/^\|[\s:|-]+\|$/.test(tl))
+        .map((tl) =>
+          tl
+            .slice(1, -1)
+            .split('|')
+            .map((cell) => cell.trim())
+        )
+        .filter((cells) => cells.length > 0);
+
+      if (parsedRows.length > 0) {
+        const tableWidth = Math.max(...parsedRows.map((r) => r.length));
+        blocks.push({
+          object: 'block',
+          type: 'table',
+          table: {
+            table_width: tableWidth,
+            has_column_header: true,
+            has_row_header: false,
+            children: parsedRows.slice(0, 50).map((row) => ({
+              object: 'block',
+              type: 'table_row',
+              table_row: {
+                cells: Array.from({ length: tableWidth }).map((_, cIdx) =>
+                  parseInlineNotionRichText(row[cIdx] ?? '')
+                ),
+              },
+            })),
+          },
+        });
+      }
+      continue;
+    }
+
+    // Encabezados H1, H2, H3
+    const h3 = line.match(/^###\s+(.+)$/);
+    if (h3) {
+      blocks.push({
+        object: 'block',
+        type: 'heading_3',
+        heading_3: { rich_text: parseInlineNotionRichText(h3[1].trim()) },
+      });
+      i += 1;
+      continue;
+    }
+    const h2 = line.match(/^##\s+(.+)$/);
+    if (h2) {
+      blocks.push({
+        object: 'block',
+        type: 'heading_2',
+        heading_2: { rich_text: parseInlineNotionRichText(h2[1].trim()) },
+      });
+      i += 1;
+      continue;
+    }
+    const h1 = line.match(/^#\s+(.+)$/);
+    if (h1) {
+      blocks.push({
+        object: 'block',
+        type: 'heading_1',
+        heading_1: { rich_text: parseInlineNotionRichText(h1[1].trim()) },
+      });
+      i += 1;
+      continue;
+    }
+
+    // Callout (> ... o > 💡 ...)
+    const quoteMatch = line.match(/^>\s*(.+)$/);
+    if (quoteMatch) {
+      let calloutText = quoteMatch[1].replace(/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, '').trim();
+      let emoji = '💡';
+      const emojiPrefix = calloutText.match(/^(\p{Extended_Pictographic})\s+([\s\S]+)$/u);
+      if (emojiPrefix) {
+        emoji = emojiPrefix[1];
+        calloutText = emojiPrefix[2].trim();
+      }
+      blocks.push({
+        object: 'block',
+        type: 'callout',
+        callout: {
+          icon: { type: 'emoji', emoji },
+          color: 'gray_background',
+          rich_text: parseInlineNotionRichText(calloutText),
+        },
+      });
+      i += 1;
+      continue;
+    }
+
+    // Checkbox / To-do
+    const todoMatch = line.match(/^[-*]\s+\[([ xX])\]\s+(.+)$/);
+    if (todoMatch) {
+      blocks.push({
+        object: 'block',
+        type: 'to_do',
+        to_do: {
+          checked: todoMatch[1].toLowerCase() === 'x',
+          rich_text: parseInlineNotionRichText(todoMatch[2].trim()),
+        },
+      });
+      i += 1;
+      continue;
+    }
+
+    // Lista con viñetas
+    const bulletMatch = line.match(/^[-*•]\s+(.+)$/);
+    if (bulletMatch) {
+      blocks.push({
+        object: 'block',
+        type: 'bulleted_list_item',
+        bulleted_list_item: { rich_text: parseInlineNotionRichText(bulletMatch[1].trim()) },
+      });
+      i += 1;
+      continue;
+    }
+
+    // Lista numerada
+    const numMatch = line.match(/^\d+[.)]\s+(.+)$/);
+    if (numMatch) {
+      blocks.push({
+        object: 'block',
+        type: 'numbered_list_item',
+        numbered_list_item: { rich_text: parseInlineNotionRichText(numMatch[1].trim()) },
+      });
+      i += 1;
+      continue;
+    }
+
+    // Párrafo estándar
+    blocks.push({
+      object: 'block',
+      type: 'paragraph',
+      paragraph: { rich_text: parseInlineNotionRichText(line) },
+    });
+    i += 1;
+  }
+
+  return blocks;
+}
+
 /**
  * Construye las herramientas nativas de Modo Fácil para los conectores configurados.
  */
@@ -627,12 +901,7 @@ export function buildDirectConnectorTools(
         },
         buildPreview: (args) => ({
           title: `Agendar en Google Calendar: "${String(args.title ?? 'Evento')}"`,
-          summaryLines: [
-            `Inicio: ${String(args.startIso ?? '')}`,
-            ...(args.endIso ? [`Fin: ${String(args.endIso)}`] : []),
-            ...(args.location ? [`Lugar: ${String(args.location)}`] : []),
-            ...(args.description ? [`Notas: ${String(args.description)}`] : []),
-          ],
+          summaryLines: formatCalendarPreviewLines(args),
         }),
         execute: (args) => callGoogleWorkspaceAction(repoRoot, entry, 'calendar_create_event', args),
       },
@@ -846,7 +1115,8 @@ export function buildDirectConnectorTools(
             title: { type: 'string', description: 'Título de la nueva página.' },
             contentText: {
               type: 'string',
-              description: 'Texto o párrafos separados por salto de línea para el cuerpo.',
+              description:
+                'Contenido estructurado en Markdown (# H1, ## H2, > 💡 Callout, tablas | Col1 | Col2 |, listas - y tareas - [ ]). Se convierte automáticamente en bloques reales de Notion.',
             },
           },
           required: ['parentPageId', 'title', 'contentText'],
@@ -859,18 +1129,7 @@ export function buildDirectConnectorTools(
           ],
         }),
         execute: async (args) => {
-          const paragraphs = String(args.contentText ?? '')
-            .split(/\n+/)
-            .map((l) => l.trim())
-            .filter(Boolean)
-            .slice(0, 40)
-            .map((line) => ({
-              object: 'block',
-              type: 'paragraph',
-              paragraph: {
-                rich_text: [{ type: 'text', text: { content: line.slice(0, 1900) } }],
-              },
-            }));
+          const blocks = parseMarkdownToNotionBlocks(String(args.contentText ?? ''));
 
           const res = await fetch('https://api.notion.com/v1/pages', {
             method: 'POST',
@@ -882,7 +1141,7 @@ export function buildDirectConnectorTools(
                   title: [{ text: { content: String(args.title ?? 'Nota Kubi').slice(0, 200) } }],
                 },
               },
-              children: paragraphs,
+              children: blocks,
             }),
             signal: AbortSignal.timeout(14000),
           });

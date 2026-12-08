@@ -55,6 +55,7 @@ export interface PendingActionCardData {
   createdAt: string;
   resolvedAt?: string;
   resultSummary?: string;
+  resultUrl?: string;
 }
 
 export interface StoredPendingAction extends PendingActionCardData {
@@ -201,7 +202,8 @@ export async function updatePendingActionStatus(
   botSlug: string,
   actionId: string,
   status: 'executed' | 'cancelled' | 'failed',
-  resultSummary?: string
+  resultSummary?: string,
+  resultUrl?: string
 ): Promise<StoredPendingAction | null> {
   const map = await readPendingActionsMap(botsDir, botSlug);
   const current = map[actionId];
@@ -211,6 +213,7 @@ export async function updatePendingActionStatus(
     status,
     resolvedAt: new Date().toISOString(),
     ...(resultSummary ? { resultSummary } : {}),
+    ...(resultUrl ? { resultUrl } : {}),
   };
   map[actionId] = updated;
   await writePendingActionsMap(botsDir, botSlug, map);
@@ -327,8 +330,27 @@ export interface TurnToolIntent {
   isComplexToolIntent: boolean;
 }
 
+export interface RecentHistorySnippet {
+  role?: string;
+  text?: string;
+  toolsUsed?: string[];
+  pendingAction?: {
+    toolName?: string;
+    connectorId?: string;
+    connectorName?: string;
+  };
+}
+
+function normalizeForKeywordMatch(raw: string): string {
+  return (raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
 export function classifyTurnToolIntent(params: {
   userMessage: string;
+  recentHistory?: RecentHistorySnippet[];
   hasImages?: boolean;
   hasAttachments?: boolean;
   isTeamMode?: boolean;
@@ -336,89 +358,121 @@ export function classifyTurnToolIntent(params: {
 }): TurnToolIntent {
   const {
     userMessage,
+    recentHistory = [],
     hasImages = false,
     hasAttachments = false,
     isTeamMode = false,
     customConnectorNames = [],
   } = params;
   const msg = (userMessage ?? '').trim();
-  const lower = msg.toLowerCase();
+  const normMsg = normalizeForKeywordMatch(msg);
+
+  // Sticky Tools: inspeccionar también los últimos 4 mensajes del historial (texto, toolsUsed y pendingAction)
+  const last4 = recentHistory.slice(-4);
+  const historyNormText = last4.map((m) => normalizeForKeywordMatch(m.text ?? '')).join('\n');
+  const recentToolNames = last4.flatMap((m) => [
+    ...(Array.isArray(m.toolsUsed) ? m.toolsUsed : []),
+    ...(m.pendingAction?.toolName ? [m.pendingAction.toolName] : []),
+  ]);
+  const recentConnectorIds = last4
+    .map((m) => m.pendingAction?.connectorId ?? '')
+    .filter(Boolean);
+  const combinedNorm = historyNormText ? `${normMsg}\n${historyNormText}` : normMsg;
+
+  const hasRecentToolPrefix = (prefixes: string[]) =>
+    recentToolNames.some((t) => prefixes.some((p) => t.startsWith(p) || t === p));
 
   const needsLocalPc =
+    hasRecentToolPrefix(['get_pc_specs', 'inspect_folder', 'organize_or_move_files']) ||
     /\b(?:pc|computadora|compu|notebook|laptop|placa(?:\s+de\s+video)?|gpu|cpu|procesador|ram|memoria\s+ram|disco|ssd|hdd|almacenamiento|espacio\s+en\s+disco|especificaciones|specs)\b/i.test(
-      msg
+      combinedNorm
     ) ||
-    /\b(?:carpeta[s]?|descargas|downloads|escritorio|desktop|documentos|duplicados?|instaladores?)\b/i.test(
-      msg
+    /\b(?:carpetas?|descargas|downloads|escritorio|desktop|documentos|duplicados?|instaladores?)\b/i.test(
+      combinedNorm
     ) ||
-    /\b(?:ordenar|limpiar|mover|organizar|revisar|escanear|listar)\s+(?:mis\s+|las?\s+|los\s+|la\s+)?(?:carpetas?|archivos?|descargas|escritorio|documentos|fotos|im[aá]genes|videos)\b/i.test(
-      msg
+    /\b(?:ordenar|limpiar|mover|organizar|revisar|escanear|listar)\s+(?:mis\s+|las?\s+|los\s+|la\s+)?(?:carpetas?|archivos?|descargas|escritorio|documentos|fotos|imagenes|videos)\b/i.test(
+      combinedNorm
     );
 
   const hasPureDraftMail =
     /\b(?:redactar|escribir|armar|ayudame\s+a\s+(?:escribir|redactar))\s+(?:un\s+)?(?:mail|correo|email)\b/i.test(
-      msg
+      normMsg
     ) &&
-    !/\b(?:enviar|envi[aá]|mandar|mand[aá]|revisar|revis[aá]|leer|le[eé]|bandeja|gmail|borrador\s+en\s+gmail|archivar)\b/i.test(
-      msg
-    );
+    !/\b(?:enviar|envia|mandar|manda|revisar|revisa|leer|lee|bandeja|gmail|borrador\s+en\s+gmail|archivar)\b/i.test(
+      normMsg
+    ) &&
+    !hasRecentToolPrefix(['gws_']) &&
+    !recentConnectorIds.includes('google-workspace');
 
   const needsGoogleWorkspace =
-    /\b(?:google\s*calendar|calendario|evento[s]?|turno[s]?|agendar|agend[aá]|agenda\s+(?:de\s+)?(?:hoy|mañana|esta\s+semana|mi)|reuni[oó]n(?:es)?|gmail|google\s*drive|drive|bandeja\s+de\s+entrada)\b/i.test(
-      msg
+    hasRecentToolPrefix(['gws_']) ||
+    recentConnectorIds.includes('google-workspace') ||
+    /\b(?:google\s*calendar|calendario|calendar|agenda|agendar|agendame|agendamelo|agendalo|agendamos|agenda\s+(?:de\s+)?(?:hoy|manana|esta\s+semana|mi)|eventos?|reunion(?:es)?|entrevistas?|turnos?|citas?|recordatorios?|gmail|google\s*drive|drive|bandeja\s+de\s+entrada)\b/i.test(
+      combinedNorm
     ) ||
     (!hasPureDraftMail &&
-      /\b(?:mail[s]?|correo[s]?|email[s]?)\b/i.test(msg) &&
-      /\b(?:enviar|envi[aá]|mandar|mand[aá]|revisar|revis[aá]|leer|le[eé]|buscar|busc[aá]|listar|list[aá]|archivar|limpiar|no\s+le[ií]dos|recibidos|borrador|pendientes)\b/i.test(
-        msg
+      /\b(?:mails?|correos?|emails?)\b/i.test(combinedNorm) &&
+      /\b(?:enviar|envia|mandar|manda|revisar|revisa|leer|lee|buscar|busca|listar|lista|archivar|limpiar|no\s+leidos|recibidos|borrador|pendientes)\b/i.test(
+        combinedNorm
       ));
 
   const needsNotes =
-    /\b(?:notion|obsidian|b[oó]veda|vault|notebook\s*lm|base\s+de\s+datos)\b/i.test(msg) ||
-    /\b(?:p[aá]gina[s]?\s+(?:de|en)\s+notion|mis\s+notas|guard[aá]r?\s+(?:una\s+)?nota|busc[aá]r?\s+en\s+(?:mis\s+)?notas|nota[s]?\s+en\s+(?:notion|obsidian|notebook))\b/i.test(
-      msg
+    hasRecentToolPrefix(['notion_', 'obsidian_', 'notebooklm_']) ||
+    recentConnectorIds.some((id) => id === 'notion' || id === 'obsidian' || id === 'notebooklm') ||
+    /\b(?:notion|obsidian|boveda|vault|notebook\s*lm|base\s+de\s+datos)\b/i.test(combinedNorm) ||
+    /\b(?:paginas?\s+(?:de|en)\s+notion|mis\s+notas|guardar?\s+(?:una\s+)?nota|buscar?\s+en\s+(?:mis\s+)?notas|notas?\s+en\s+(?:notion|obsidian|notebook))\b/i.test(
+      combinedNorm
     );
 
   const needsDesignOrImage =
     hasImages ||
-    /\b(?:canva|diseñ[oa]r?|flyer|p[oó]ster|poster|banner|logo|portada|miniatura|thumbnail|nano\s*banana)\b/i.test(
-      msg
+    hasRecentToolPrefix(['edit_or_generate_image']) ||
+    recentConnectorIds.includes('canva') ||
+    /\b(?:canva|disen[oa]r?|flyer|poster|banner|logo|portada|miniatura|thumbnail|nano\s*banana)\b/i.test(
+      combinedNorm
     ) ||
-    /\b(?:edit[aá]r?|retoc[aá]r?|gener[aá]r?|cre[aá]r?|dibuj[aá]r?|mejor[aá]r?)\s+(?:esta\s+|la\s+|una\s+|mi\s+)?(?:foto|imagen|ilustraci[oó]n|gr[aá]fico|pieza)\b/i.test(
-      msg
+    /\b(?:editar?|retocar?|generar?|crear?|dibujar?|mejorar?)\s+(?:esta\s+|la\s+|una\s+|mi\s+)?(?:foto|imagen|ilustracion|grafico|pieza)\b/i.test(
+      combinedNorm
     );
 
   const needsWebOrYoutube =
-    /https?:\/\/|www\./i.test(msg) ||
-    /\b(?:internet|google|youtube|transcripci[oó]n|subt[ií]tulos?|cotizaci[oó]n|d[oó]lar|noticia[s]?|tendencia[s]?|nicho[s]?|clima\s+(?:en|de|hoy))\b/i.test(
-      msg
+    hasRecentToolPrefix(['google_search', 'google_web_search', 'web_fetch', 'youtube_research']) ||
+    /https?:\/\/|www\./i.test(normMsg) ||
+    /\b(?:internet|google|youtube|transcripcion|subtitulos?|cotizacion|dolar|noticias?|tendencias?|nichos?|clima\s+(?:en|de|hoy))\b/i.test(
+      normMsg
     ) ||
-    /\b(?:busc[aá]r?|investig[aá]r?|averigu[aá]r?|precio[s]?\s+(?:de|del|actual)|video[s]?\s+(?:de|en|sobre))\b/i.test(
-      msg
+    /\b(?:buscar?|investigar?|averiguar?|precios?\s+(?:de|del|actual)|videos?\s+(?:de|en|sobre))\b/i.test(
+      normMsg
     );
 
   const needsTasksOrCode =
-    /\b(?:todoist|tareas?\s+(?:pendientes|de\s+hoy|en\s+todoist)|github|repositorio[s]?|repo[s]?|issue[s]?|pull\s+request)\b/i.test(
-      msg
+    hasRecentToolPrefix(['todoist_', 'github_']) ||
+    recentConnectorIds.some((id) => id === 'todoist' || id === 'github') ||
+    /\b(?:todoist|tareas?\s+(?:pendientes|de\s+hoy|en\s+todoist)|github|repositorios?|repos?|issues?|pull\s+request)\b/i.test(
+      combinedNorm
     );
 
   const needsExcel =
-    /\b(?:excel|xlsx|sheet[s]?|planilla[s]?|gastos|presupuesto[s]?|tabla[s]?|dashboard)\b/i.test(
-      msg
+    hasRecentToolPrefix(['create_excel_file', 'generar_excel_gastos']) ||
+    /\b(?:excel|xlsx|sheets?|planillas?|gastos|presupuestos?|tablas?|dashboard)\b/i.test(
+      combinedNorm
     );
 
   const needsWord =
-    /\b(?:word|docx|documento[s]?|informe[s]?|contrato[s]?|carta[s]?|doc)\b/i.test(msg);
+    hasRecentToolPrefix(['create_word_file']) ||
+    /\b(?:word|docx|documentos?|informes?|contratos?|cartas?|doc)\b/i.test(combinedNorm);
 
   const needsPowerPoint =
-    /\b(?:powerpoint|pptx|presentaci[oó]n(?:es)?|diapositivas?|slides?|pitch)\b/i.test(msg);
+    hasRecentToolPrefix(['create_powerpoint_file']) ||
+    /\b(?:powerpoint|pptx|presentacion(?:es)?|diapositivas?|slides?|pitch)\b/i.test(combinedNorm);
 
   const needsPdf =
-    /\b(?:pdf|comprobante[s]?|reporte[s]?|resumen\s+descargable|cv|curr[ií]culum)\b/i.test(msg);
+    hasRecentToolPrefix(['create_pdf_file']) ||
+    /\b(?:pdf|comprobantes?|reportes?|resumen\s+descargable|cv|curriculum)\b/i.test(combinedNorm);
 
   const needsGenericDeliverable =
     /\b(?:archivo\s+descargable|descargable|entregable|exportar|(?:armame|creame|generame|haceme|preparame)\s+(?:un\s+)?archivo)\b/i.test(
-      msg
+      combinedNorm
     );
 
   const needsOfficeAny =
@@ -427,16 +481,25 @@ export function classifyTurnToolIntent(params: {
   const needsWorkspaceFiles =
     isTeamMode ||
     hasAttachments ||
-    /\b(?:excel|xlsx|planilla|panel\s+de\s+gastos|sueldo|balance|inversi[oó]n|invertir|cartera[s]?|2027|descargable|exportar|workspace|archivos?\s+generados|guard[aá]r?\s+(?:archivo|reporte|informe|tabla|en\s+(?:tu\s+)?memoria)|record[aá]\s+que|acordate\s+que|no\s+te\s+olvides\s+que)\b/i.test(
-      msg
+    hasRecentToolPrefix([
+      'generar_excel_gastos',
+      'leer_balance_raul',
+      'guardar_plan_inversion',
+      'guardar_archivo_workspace',
+      'listar_archivos_workspace',
+    ]) ||
+    /\b(?:excel|xlsx|planilla|panel\s+de\s+gastos|sueldo|balance|inversion|invertir|carteras?|2027|descargable|exportar|workspace|archivos?\s+generados|guardar?\s+(?:archivo|reporte|informe|tabla|en\s+(?:tu\s+)?memoria)|recorda\s+que|acordate\s+que|no\s+te\s+olvides\s+que)\b/i.test(
+      combinedNorm
     );
 
   const mentionsCustomName = customConnectorNames.some((n) => {
-    const clean = n.trim().toLowerCase();
-    return clean.length >= 2 && lower.includes(clean);
+    const clean = normalizeForKeywordMatch(n).trim();
+    return clean.length >= 2 && combinedNorm.includes(clean);
   });
   const needsCustomMcp =
-    mentionsCustomName || /\b(?:mcp|conector(?:es)?|app[s]?\s+conectada[s]?)\b/i.test(msg);
+    hasRecentToolPrefix(['mcp_']) ||
+    mentionsCustomName ||
+    /\b(?:mcp|conector(?:es)?|apps?\s+conectadas?)\b/i.test(combinedNorm);
 
   const isGeneralChat = !(
     needsLocalPc ||
@@ -452,18 +515,18 @@ export function classifyTurnToolIntent(params: {
 
   const isComplexToolIntent =
     /\b(?:ordenar|limpiar|mover|organizar|renombrar)\s+(?:mis\s+|las?\s+|los\s+|la\s+)?(?:carpetas?|archivos?|descargas|escritorio|documentos)\b/i.test(
-      msg
+      normMsg
     ) ||
-    /\b(?:cre[aá]r?|edit[aá]r?|diseñ[aá]r?|arm[aá]r?|guard[aá]r?)\b.*\b(?:canva|notion|flyer|p[aá]gina\s+en\s+notion|base\s+de\s+datos)\b/i.test(
-      msg
+    /\b(?:crear?|editar?|disenar?|armar?|guardar?)\b.*\b(?:canva|notion|flyer|pagina\s+en\s+notion|base\s+de\s+datos)\b/i.test(
+      normMsg
     ) ||
-    /\b(?:gener[aá]r?|arm[aá]r?)\b.*\b(?:excel|planilla|panel\s+de\s+gastos|plan\s+de\s+inversi[oó]n|carteras)\b/i.test(
-      msg
+    /\b(?:generar?|armar?)\b.*\b(?:excel|planilla|panel\s+de\s+gastos|plan\s+de\s+inversion|carteras)\b/i.test(
+      normMsg
     ) ||
     (msg.includes('```') && msg.length > 900) ||
     msg.length > 2600 ||
-    /\b(?:analiz[aá]\s+(?:en\s+profundidad|a\s+fondo|detalladamente|completamente|este\s+c[oó]digo)|auditor[ií]a\s+completa|plan\s+estrat[eé]gico|arquitectura\s+completa|compar[aá]\s+en\s+detalle|m[uú]ltiples\s+herramientas|investigaci[oó]n\s+profunda)\b/i.test(
-      msg
+    /\b(?:analiza\s+(?:en\s+profundidad|a\s+fondo|detalladamente|completamente|este\s+codigo)|auditoria\s+completa|plan\s+estrategico|arquitectura\s+completa|compara\s+en\s+detalle|multiples\s+herramientas|investigacion\s+profunda)\b/i.test(
+      normMsg
     );
 
   return {
@@ -504,6 +567,7 @@ export async function buildTurnToolSuite(params: {
   botsDir: string;
   botSlug: string;
   userMessage?: string;
+  recentHistory?: RecentHistorySnippet[];
   quotaSaver?: boolean;
   hasImages?: boolean;
   hasAttachments?: boolean;
@@ -520,6 +584,7 @@ export async function buildTurnToolSuite(params: {
     botsDir,
     botSlug,
     userMessage = '',
+    recentHistory = [],
     quotaSaver = false,
     hasImages = false,
     hasAttachments = false,
@@ -536,6 +601,7 @@ export async function buildTurnToolSuite(params: {
 
   const intent = classifyTurnToolIntent({
     userMessage,
+    recentHistory,
     hasImages,
     hasAttachments,
     isTeamMode,
@@ -1236,7 +1302,15 @@ export async function buildTurnToolSuite(params: {
       : '',
     loadWebYoutube ? '- Web y YouTube activos: `web_fetch` y `youtube_research`.' : '',
     loadImageGen ? '- Nano Banana 2.1 activo: `edit_or_generate_image`.' : '',
-    connectedLabels.length > 0 ? `- Apps conectadas activas: ${connectedLabels.join(', ')}.` : '',
+    connectedLabels.length > 0
+      ? `- Apps conectadas activas: ${connectedLabels
+          .map((lbl) =>
+            lbl === 'Google Workspace'
+              ? 'Google Workspace completo (Google Calendar, Gmail y Google Drive)'
+              : lbl
+          )
+          .join(', ')}.`
+      : '',
     disconnectedCatalog.length > 0
       ? `- Apps DESCONECTADAS solicitadas: ${disconnectedCatalog
           .map((d) => `${d.name} [id="${d.id}"]`)

@@ -161,9 +161,97 @@ function resolveColumnIndices(
 
 function isTotalRowLabel(firstCell: unknown): boolean {
   if (typeof firstCell !== 'string') return false;
-  return /^(?:total(?:es)?|subtotal(?:es)?|resumen|saldo|sobrante|neto|general|resultado)\b/i.test(
+  return /^(?:total(?:es)?|subtotal(?:es)?|resumen|saldo|sobrante|neto|general|resultado|balance|ahorro|anual)\b/i.test(
     firstCell.trim()
   );
+}
+
+/**
+ * Normaliza fórmulas de Excel a sintaxis universal en inglés (compatible con Excel y Google Sheets).
+ */
+function sanitizeExcelFormula(rawWithEq: string): string {
+  let f = rawWithEq.trim();
+  if (f.startsWith('=')) f = f.slice(1).trim();
+  // Reemplazar nombres de funciones en español si el modelo se deslizó
+  const replacements: Array<[RegExp, string]> = [
+    [/\bSUMAR\.SI\.CONJUNTO\s*\(/gi, 'SUMIFS('],
+    [/\bSUMAR\.SI\s*\(/gi, 'SUMIF('],
+    [/\bSUMA\s*\(/gi, 'SUM('],
+    [/\bPROMEDIO\.SI\s*\(/gi, 'AVERAGEIF('],
+    [/\bPROMEDIO\s*\(/gi, 'AVERAGE('],
+    [/\bCONTAR\.SI\s*\(/gi, 'COUNTIF('],
+    [/\bCONTARA\s*\(/gi, 'COUNTA('],
+    [/\bCONTAR\s*\(/gi, 'COUNT('],
+    [/\bSI\.ERROR\s*\(/gi, 'IFERROR('],
+    [/\bREDONDEAR\s*\(/gi, 'ROUND('],
+    [/\bSI\s*\(/gi, 'IF('],
+  ];
+  for (const [rx, target] of replacements) {
+    f = f.replace(rx, target);
+  }
+  // Separador de argumentos en inglés (coma en lugar de punto y coma fuera de comillas)
+  let inQuotes = false;
+  let normalized = '';
+  for (let i = 0; i < f.length; i += 1) {
+    const ch = f[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      normalized += ch;
+    } else if (ch === ';' && !inQuotes) {
+      normalized += ',';
+    } else {
+      normalized += ch;
+    }
+  }
+  return normalized;
+}
+
+function inferAutoFormatColumns(
+  columns: string[],
+  rawRows: unknown[],
+  explicitCurrency: Set<number>,
+  explicitPercent: Set<number>
+): { currencyCols: Set<number>; percentCols: Set<number> } {
+  const currencyCols = new Set<number>(explicitCurrency);
+  const percentCols = new Set<number>(explicitPercent);
+
+  const monthHeaderRx =
+    /^(?:ene(?:ro)?|feb(?:rero)?|mar(?:zo)?|abr(?:il)?|may(?:o)?|jun(?:io)?|jul(?:io)?|ago(?:sto)?|sep(?:t(?:iembre)?)?|oct(?:ubre)?|nov(?:iembre)?|dic(?:iembre)?)$/i;
+  const currencyHeaderRx =
+    /(?:\$|ars|usd|monto|importe|sueldo|ingreso|gasto|egreso|total|subtotal|ahorro|sobrante|balance|saldo|presupuesto|costo|precio|anual|neto|inversion|inversi[oó]n)/i;
+  const percentHeaderRx = /(?:%|porcentaje|tasa|margen|participaci[oó]n|peso|var\.?)/i;
+
+  for (let cIdx = 0; cIdx < columns.length; cIdx += 1) {
+    if (currencyCols.has(cIdx) || percentCols.has(cIdx)) continue;
+    const header = columns[cIdx].trim();
+    let numericCount = 0;
+    let formulaCount = 0;
+    let maxAbs = 0;
+
+    for (const r of rawRows) {
+      if (!Array.isArray(r)) continue;
+      const v = r[cIdx];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        numericCount += 1;
+        maxAbs = Math.max(maxAbs, Math.abs(v));
+      } else if (typeof v === 'string' && v.trim().startsWith('=')) {
+        formulaCount += 1;
+      }
+    }
+
+    if (numericCount + formulaCount === 0) continue;
+
+    if (percentHeaderRx.test(header)) {
+      percentCols.add(cIdx);
+    } else if (
+      currencyHeaderRx.test(header) ||
+      (monthHeaderRx.test(header) && (maxAbs >= 10 || formulaCount > 0))
+    ) {
+      currencyCols.add(cIdx);
+    }
+  }
+
+  return { currencyCols, percentCols };
 }
 
 // ============================================================================
@@ -217,11 +305,23 @@ export async function createExcelFile(
             : ['Detalle'];
 
       const headerColor = normalizeHex6(sheetInput.themeColor, '1E293B');
-      const currencyCols = resolveColumnIndices(sheetInput.currencyColumns, effectiveColumns);
-      const percentCols = resolveColumnIndices(sheetInput.percentColumns, effectiveColumns);
+      const explicitCurrency = resolveColumnIndices(sheetInput.currencyColumns, effectiveColumns);
+      const explicitPercent = resolveColumnIndices(sheetInput.percentColumns, effectiveColumns);
+      const { currencyCols, percentCols } = inferAutoFormatColumns(
+        effectiveColumns,
+        rawRows,
+        explicitCurrency,
+        explicitPercent
+      );
 
       const ws = workbook.addWorksheet(sheetName, {
         views: [{ state: 'frozen', ySplit: 1 }],
+        pageSetup: {
+          orientation: 'landscape',
+          fitToPage: true,
+          fitToWidth: 1,
+          fitToHeight: 0,
+        },
       });
 
       // Encabezado fila 1
@@ -252,7 +352,9 @@ export async function createExcelFile(
         };
       });
 
-      const colWidths = effectiveColumns.map((col) => Math.max(12, col.length + 4));
+      const colWidths = effectiveColumns.map((col, cIdx) =>
+        Math.max(currencyCols.has(cIdx) ? 16 : 13, col.length + 5)
+      );
 
       // Filas de datos
       for (let rIdx = 0; rIdx < rawRows.length; rIdx += 1) {
@@ -263,7 +365,7 @@ export async function createExcelFile(
           if (typeof val === 'string') {
             const trimmed = val.trim();
             if (trimmed.startsWith('=') && trimmed.length > 1) {
-              return { formula: trimmed.slice(1) };
+              return { formula: sanitizeExcelFormula(trimmed) };
             }
             return val;
           }
@@ -280,9 +382,8 @@ export async function createExcelFile(
           const isCurrency = currencyCols.has(cIdx);
           const isPercent = percentCols.has(cIdx);
           const rawVal = rawRow[cIdx];
-          const isNumericOrFormula =
-            typeof rawVal === 'number' ||
-            (typeof rawVal === 'string' && rawVal.trim().startsWith('='));
+          const isFormula = typeof rawVal === 'string' && rawVal.trim().startsWith('=');
+          const isNumericOrFormula = typeof rawVal === 'number' || isFormula;
 
           cell.font = {
             name: 'Calibri',
@@ -314,7 +415,7 @@ export async function createExcelFile(
           cell.alignment = {
             vertical: 'middle',
             horizontal: isCurrency || isPercent || isNumericOrFormula ? 'right' : 'left',
-            wrapText: false,
+            wrapText: !isNumericOrFormula && String(rawVal ?? '').length > 38,
           };
 
           cell.border = {
@@ -328,20 +429,30 @@ export async function createExcelFile(
             right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
           };
 
-          const displayLen =
-            typeof rawVal === 'string' && rawVal.trim().startsWith('=')
-              ? 14
-              : isCurrency
-                ? Math.max(14, String(rawVal ?? '').length + 5)
-                : String(rawVal ?? '').length + 3;
+          const displayLen = isFormula
+            ? isCurrency
+              ? 18
+              : 16
+            : isCurrency
+              ? Math.max(16, String(rawVal ?? '').length + 8)
+              : isPercent
+                ? 12
+                : String(rawVal ?? '').length + 4;
           if (displayLen > colWidths[cIdx]) {
-            colWidths[cIdx] = Math.min(48, displayLen);
+            colWidths[cIdx] = Math.min(52, displayLen);
           }
         });
       }
 
+      if (effectiveColumns.length >= 2 && rawRows.length >= 2) {
+        ws.autoFilter = {
+          from: { row: 1, column: 1 },
+          to: { row: 1, column: effectiveColumns.length },
+        };
+      }
+
       ws.columns = effectiveColumns.map((_, cIdx) => ({
-        width: Math.max(12, Math.min(48, colWidths[cIdx] ?? 16)),
+        width: Math.max(13, Math.min(52, colWidths[cIdx] ?? 16)),
       }));
 
       sheetSummaries.push(`${sheetName} (${rawRows.length} filas)`);
@@ -1107,7 +1218,7 @@ export async function createPowerPointFile(
           );
         }
 
-        rows.slice(0, 12).forEach((rowArr, rIdx) => {
+        rows.slice(0, 15).forEach((rowArr, rIdx) => {
           const cells = Array.isArray(rowArr) ? rowArr : [rowArr];
           const isAlt = rIdx % 2 === 1;
           tableData.push(

@@ -167,9 +167,19 @@ export async function editOrGenerateImageWithNanoBanana(params: {
   const validRatios = new Set(['1:1', '16:9', '9:16', '4:3', '3:4', '21:9']);
   const ratioNote =
     aspectRatio && validRatios.has(aspectRatio.trim())
-      ? ` (Aspect ratio solicitado: ${aspectRatio.trim()})`
+      ? ` Aspect ratio: ${aspectRatio.trim()}.`
       : '';
-  const effectivePrompt = `${cleanPrompt}${ratioNote}`;
+  const asksExplicitText = /\b(?:texto|t[ií]tulo|logo|cartel|letrero|frase|tipograf[ií]a|diga|escrib[ií])\b/i.test(
+    cleanPrompt
+  );
+  const qualityDirection = referenceImage
+    ? ' Maintain high visual coherence, natural lighting, crisp edges, and faithful preservation of untouched areas.'
+    : ` Professional visual composition, cohesive studio-grade lighting, sharp focus, rich texture and clean aesthetic.${
+        asksExplicitText
+          ? ' Render any requested text cleanly and legibly.'
+          : ' Do not add random, garbled, or unrequested text/watermarks.'
+      }`;
+  const effectivePrompt = `${cleanPrompt}.${ratioNote}${qualityDirection}`;
 
   const ai = new GoogleGenAI({ apiKey });
   const modelsToTry = [PRIMARY_IMAGE_MODEL, ...FALLBACK_IMAGE_MODELS];

@@ -386,15 +386,133 @@ function resolveMessageDownloads(
   return Array.from(merged.values());
 }
 
+function formatToolHumanLabel(rawTool: string): string {
+  const t = (rawTool ?? '').trim().toLowerCase();
+  if (!t) return 'Herramienta';
+  if (t.startsWith('gws_calendar')) return 'Google Calendar';
+  if (t.startsWith('gws_gmail')) return 'Gmail';
+  if (t.startsWith('gws_drive')) return 'Google Drive';
+  if (t === 'create_excel_file' || t === 'generar_excel_gastos' || t === 'leer_balance_raul') {
+    return 'Excel';
+  }
+  if (t === 'create_word_file') return 'Word';
+  if (t === 'create_powerpoint_file') return 'PowerPoint';
+  if (t === 'create_pdf_file') return 'PDF';
+  if (t.startsWith('notion_')) return 'Notion';
+  if (t.startsWith('obsidian_')) return 'Obsidian';
+  if (t.startsWith('notebooklm_')) return 'NotebookLM';
+  if (t.startsWith('todoist_')) return 'Todoist';
+  if (t.startsWith('github_')) return 'GitHub';
+  if (t === 'edit_or_generate_image') return 'Imágenes';
+  if (t === 'google_search' || t === 'google_web_search') return 'Búsqueda Web';
+  if (t === 'web_fetch') return 'Lectura Web';
+  if (t === 'youtube_research') return 'YouTube';
+  if (t === 'get_pc_specs' || t === 'inspect_folder' || t === 'organize_or_move_files') {
+    return 'Archivos PC';
+  }
+  if (t === 'guardar_memoria') return 'Memoria';
+  if (
+    t === 'guardar_archivo_workspace' ||
+    t === 'listar_archivos_workspace' ||
+    t === 'guardar_plan_inversion'
+  ) {
+    return 'Workspace';
+  }
+  if (t === 'suggest_open_connector') return 'Conectores';
+  if (t.startsWith('mcp_')) {
+    const parts = rawTool.split('_').slice(1);
+    const conn = parts[0] || 'Conector';
+    return conn.charAt(0).toUpperCase() + conn.slice(1);
+  }
+  return rawTool
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+const ISO_TIMESTAMP_REGEX =
+  /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b/g;
+
+function formatSingleIsoEs(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const weekday = new Intl.DateTimeFormat('es-AR', { weekday: 'short' })
+    .format(d)
+    .replace(/\.$/, '');
+  const capWeekday = weekday.charAt(0).toUpperCase() + weekday.slice(1);
+  const month = new Intl.DateTimeFormat('es-AR', { month: 'short' })
+    .format(d)
+    .replace(/\.$/, '');
+  const time = new Intl.DateTimeFormat('es-AR', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(d);
+  return `${capWeekday} ${d.getDate()} ${month} ${d.getFullYear()} · ${time} hs`;
+}
+
+function formatSummaryLinesEs(lines: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const cur = lines[i] ?? '';
+    const next = lines[i + 1] ?? '';
+
+    const startMatch = cur.match(/^Inicio:\s*(\d{4}-\d{2}-\d{2}T\S+)$/i);
+    const endMatch = next.match(/^Fin:\s*(\d{4}-\d{2}-\d{2}T\S+)$/i);
+    if (startMatch && endMatch) {
+      const sd = new Date(startMatch[1]);
+      const ed = new Date(endMatch[1]);
+      if (!Number.isNaN(sd.getTime()) && !Number.isNaN(ed.getTime())) {
+        const sameDay =
+          sd.getFullYear() === ed.getFullYear() &&
+          sd.getMonth() === ed.getMonth() &&
+          sd.getDate() === ed.getDate();
+        if (sameDay) {
+          const weekday = new Intl.DateTimeFormat('es-AR', { weekday: 'short' })
+            .format(sd)
+            .replace(/\.$/, '');
+          const capWeekday = weekday.charAt(0).toUpperCase() + weekday.slice(1);
+          const month = new Intl.DateTimeFormat('es-AR', { month: 'short' })
+            .format(sd)
+            .replace(/\.$/, '');
+          const st = new Intl.DateTimeFormat('es-AR', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          }).format(sd);
+          const et = new Intl.DateTimeFormat('es-AR', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          }).format(ed);
+          out.push(
+            `Horario: ${capWeekday} ${sd.getDate()} ${month} ${sd.getFullYear()} · ${st} a ${et} hs`
+          );
+          i += 1;
+          continue;
+        }
+      }
+    }
+
+    out.push(cur.replace(ISO_TIMESTAMP_REGEX, (iso) => formatSingleIsoEs(iso)));
+  }
+  return out;
+}
+
 function ToolChipsCollapsible({ tools }: { tools: string[] }) {
   const [open, setOpen] = useState(false);
+  const labels = useMemo(
+    () => Array.from(new Set(tools.map((t) => formatToolHumanLabel(t)))),
+    [tools]
+  );
 
-  if (tools.length === 1) {
+  if (labels.length === 0) return null;
+
+  if (labels.length === 1) {
     return (
       <div className="fb-tools-row">
         <span className="fb-tool-chip">
           <Wrench size={10} />
-          <span>{tools[0]}</span>
+          <span>{labels[0]}</span>
         </span>
       </div>
     );
@@ -409,18 +527,18 @@ function ToolChipsCollapsible({ tools }: { tools: string[] }) {
       >
         <Wrench size={11} />
         <span>
-          {tools.length} herramientas ejecutadas
-          {!open ? ` · ${tools[0]}` : ''}
+          {labels.length} herramientas usadas
+          {!open ? ` · ${labels[0]}` : ''}
         </span>
         {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
       </button>
 
       {open && (
         <div className="fb-tools-row">
-          {tools.map((tool, i) => (
-            <span key={`${tool}-${i}`} className="fb-tool-chip">
+          {labels.map((label, i) => (
+            <span key={`${label}-${i}`} className="fb-tool-chip">
               <Wrench size={10} />
-              <span>{tool}</span>
+              <span>{label}</span>
             </span>
           ))}
         </div>
@@ -961,23 +1079,28 @@ export function ChatPanel({
         const data = (await res.json()) as {
           ok?: boolean;
           pendingAction?: PendingActionCardData;
-          followUpMessage?: ChatMessage;
+          attachments?: ChatAttachment[];
           error?: string;
         };
         if (!res.ok) {
           throw new Error(data.error || 'No se pudo procesar la confirmación.');
         }
-        setMessages((prev) => {
-          const updated = prev.map((m) =>
-            m.pendingAction?.actionId === action.actionId && data.pendingAction
-              ? { ...m, pendingAction: data.pendingAction }
-              : m
-          );
-          if (data.followUpMessage) {
-            return [...updated, data.followUpMessage];
-          }
-          return updated;
-        });
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.pendingAction?.actionId !== action.actionId || !data.pendingAction) {
+              return m;
+            }
+            const nextAttachments =
+              data.attachments && data.attachments.length > 0
+                ? [...(m.attachments ?? []), ...data.attachments]
+                : m.attachments;
+            return {
+              ...m,
+              pendingAction: data.pendingAction,
+              ...(nextAttachments ? { attachments: nextAttachments } : {}),
+            };
+          })
+        );
         if (decision === 'confirm') {
           setReactionSignal({ kind: 'celebrate', nonce: Date.now() });
         }
@@ -2323,7 +2446,7 @@ export function ChatPanel({
 
                           {msg.pendingAction.summaryLines.length > 0 && (
                             <ul className="kubo-confirm-card-list">
-                              {msg.pendingAction.summaryLines.map((line, lIdx) => (
+                              {formatSummaryLinesEs(msg.pendingAction.summaryLines).map((line, lIdx) => (
                                 <li key={lIdx}>{line}</li>
                               ))}
                             </ul>
@@ -2369,10 +2492,25 @@ export function ChatPanel({
                               </button>
                             </div>
                           ) : (
-                            msg.pendingAction.resultSummary && (
-                              <p className="kubo-confirm-result-note">
-                                {msg.pendingAction.resultSummary}
-                              </p>
+                            (msg.pendingAction.resultSummary || msg.pendingAction.resultUrl) && (
+                              <div className="kubo-confirm-result-note">
+                                {msg.pendingAction.resultSummary && (
+                                  <span>{msg.pendingAction.resultSummary}</span>
+                                )}
+                                {msg.pendingAction.resultUrl && (
+                                  <>
+                                    {' '}
+                                    <a
+                                      href={msg.pendingAction.resultUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      style={{ textDecoration: 'underline' }}
+                                    >
+                                      Abrir en {msg.pendingAction.connectorName}
+                                    </a>
+                                  </>
+                                )}
+                              </div>
                             )
                           )}
                         </div>

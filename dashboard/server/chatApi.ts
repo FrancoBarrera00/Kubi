@@ -52,15 +52,24 @@ const execFileAsync = promisify(execFile);
 export const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 export const SAVER_SECONDARY_MODEL = 'gemini-4-hydrogen';
 export const DEEP_MODEL = 'gemini-4-neon';
-const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+export const FAILOVER_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+] as const;
+const RETRY_DELAY_MS = 1200;
+const MODEL_WEIGHT_RANK: Record<string, number> = {
+  'gemini-3.5-flash-lite': 1,
+  'gemini-4-hydrogen': 2,
+  'gemini-3.8-flash': 3,
+  'gemini-4-neon': 4,
+  'gemini-4-carbon': 5,
+  'gemini-4-argon': 6,
+};
 const HIGH_THINKING_MODELS = new Set<string>([
   'gemini-4-neon',
   'gemini-4-carbon',
   'gemini-4-argon',
-]);
-const SAVER_TIER_MODELS = new Set<string>([
-  'gemini-3.5-flash-lite',
-  'gemini-4-hydrogen',
 ]);
 const VALID_GEMINI_MODELS = new Set<string>([
   'gemini-3.5-flash-lite',
@@ -70,6 +79,11 @@ const VALID_GEMINI_MODELS = new Set<string>([
   'gemini-4-carbon',
   'gemini-4-argon',
 ]);
+
+function buildFailoverChain(primaryModel: string): string[] {
+  const normalized = normalizeModel(primaryModel);
+  return Array.from(new Set([normalized, ...FAILOVER_MODELS]));
+}
 
 function normalizeModel(raw?: string): string {
   const trimmed = (raw ?? '').trim();
@@ -87,17 +101,32 @@ function normalizeModel(raw?: string): string {
 }
 
 function isTemporary503Error(err: unknown): boolean {
-  const status =
-    typeof err === 'object' && err !== null && 'status' in err
-      ? Number((err as { status?: unknown }).status)
-      : NaN;
+  const status = getHttpStatusFromError(err);
   if (status === 503) return true;
   const msg = extractApiErrorMessage(err).toLowerCase();
   return (
     msg.includes('503') ||
     msg.includes('service unavailable') ||
     msg.includes('unavailable') ||
-    msg.includes('overloaded')
+    msg.includes('overloaded') ||
+    msg.includes('high demand')
+  );
+}
+
+function isRateLimitOrOverloadedError(err: unknown): boolean {
+  const status = getHttpStatusFromError(err);
+  if (status === 503 || status === 429) return true;
+  const msg = extractApiErrorMessage(err).toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('service unavailable') ||
+    msg.includes('unavailable') ||
+    msg.includes('overloaded') ||
+    msg.includes('high demand') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('rate limit') ||
+    msg.includes('quota')
   );
 }
 
@@ -106,14 +135,9 @@ function sleep(ms: number): Promise<void> {
 }
 
 function isTransientRetryableError(err: unknown): boolean {
+  if (isRateLimitOrOverloadedError(err)) return true;
   const msg = extractApiErrorMessage(err).toLowerCase();
   return (
-    msg.includes('503') ||
-    msg.includes('429') ||
-    msg.includes('unavailable') ||
-    msg.includes('overloaded') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('rate limit') ||
     msg.includes('econnreset') ||
     msg.includes('etimedout') ||
     msg.includes('socket hang up')
@@ -146,6 +170,7 @@ function selectChatModelAndThinking(params: {
     imageCount = 0,
   } = params;
   const normalized = normalizeModel(configuredModel);
+  const configuredRank = MODEL_WEIGHT_RANK[normalized] ?? 1;
 
   // Si el usuario desactivó Modo Ahorro, respetar estrictamente el modelo elegido en el selector
   if (!quotaSaver) {
@@ -172,19 +197,19 @@ function selectChatModelAndThinking(params: {
       userMessage
     );
 
-  // Con Modo Ahorro activo: reservar el modelo elegido (o Neon si estaba en tier rápido) solo para tareas complejas o archivos pesados
+  // Regla estricta de Modo Ahorro: NUNCA escalar por encima del modelo elegido por el usuario.
+  // Si la tarea es compleja, usar como máximo el modelo elegido por el usuario; en charla diaria, usar el tier liviano (sin exceder el elegido).
   if (hasHeavyUploads || hasComplexToolIntent || isTeamMode || asksDeepAnalysis) {
-    const complexModel = SAVER_TIER_MODELS.has(normalized) ? DEEP_MODEL : normalized;
-    const isDeep = HIGH_THINKING_MODELS.has(complexModel);
+    const isDeep = HIGH_THINKING_MODELS.has(normalized);
     return {
-      model: complexModel,
+      model: normalized,
       thinkingLevel: isDeep ? 'medium' : 'low',
       thinkingEnum: isDeep ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
-      routingMode: 'escalated',
+      routingMode: configuredRank > 2 ? 'escalated' : 'saver',
     };
   }
 
-  // Charla diaria, preguntas rápidas, resúmenes y dictado -> Flash-Lite o Hydrogen con thinkingLevel 'low'
+  // Charla diaria, preguntas rápidas, resúmenes y dictado -> Flash-Lite o Hydrogen (sin superar el elegido)
   const saverModel =
     normalized === SAVER_SECONDARY_MODEL ? SAVER_SECONDARY_MODEL : DEFAULT_MODEL;
   return {
@@ -293,29 +318,36 @@ export async function generateWithFallback(
   contents: Content[] | string,
   config: Record<string, unknown>
 ): Promise<{ response: GenerateContentResponse; usedModel: string }> {
-  const candidates = Array.from(
-    new Set([normalizeModel(requestedModel), ...FALLBACK_MODELS])
-  );
+  const candidates = buildFailoverChain(requestedModel);
 
   let lastError: unknown;
   for (let i = 0; i < candidates.length; i += 1) {
     const model = candidates[i];
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents,
-        config,
-      });
-      return { response, usedModel: model };
-    } catch (err) {
-      lastError = err;
-      if (isModelUnavailableError(err) && i < candidates.length - 1) {
-        continue;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents,
+          config,
+        });
+        return { response, usedModel: model };
+      } catch (err) {
+        lastError = err;
+        if (attempt === 0 && isTransientRetryableError(err)) {
+          await sleep(RETRY_DELAY_MS);
+          continue;
+        }
+        if (
+          (isModelUnavailableError(err) || isTransientRetryableError(err)) &&
+          i < candidates.length - 1
+        ) {
+          break;
+        }
+        throw err;
       }
-      throw new Error(extractApiErrorMessage(err));
     }
   }
-  throw new Error(extractApiErrorMessage(lastError));
+  throw lastError ?? new Error('Los servidores de Gemini están con mucha demanda. Intentá de nuevo en unos segundos.');
 }
 
 export interface ChatAttachment {
@@ -629,15 +661,18 @@ async function readBotPromptContext(
   const executionBlock = hasActiveTools
     ? [
         '## Instrucciones de ejecución en Kubi:',
-        '- Respondé en español rioplatense natural manteniendo tu personalidad.',
-        '- SÍ podés generar archivos binarios reales de oficina y entrega: Excel (`.xlsx` con `create_excel_file`, usando fórmulas en inglés como `SUM`, `SUMIF`, `AVERAGE`, `IFERROR`), Word (`.docx` con `create_word_file`), PowerPoint (`.pptx` con `create_powerpoint_file`) y PDF (`.pdf` con `create_pdf_file`), además de `.csv`/`.md`/`.txt`/`.json` con `guardar_archivo_workspace`. Elegí siempre el formato real ideal según el pedido en vez de limitarte a `.csv` o texto plano.',
+        '- PRIORIDAD MÁXIMA DE PERSONALIDAD: Respetá siempre al 100% el tono, humor, sarcasmo, emojis y estilo propio definidos en tu identidad arriba (`AGENTS.md`). Estas reglas técnicas nunca deben volverte robótico ni neutralizar tu voz.',
+        '- REGLA ANTI-ALUCINACIÓN ESTRICTA: NUNCA afirmes haber agendado un evento en Calendar, enviado o guardado un correo, creado una página en Notion o generado/guardado un archivo si no ejecutaste realmente la herramienta (`tool_call`) correspondiente en este turno. Si falta información o la herramienta no está activa, decilo con claridad.',
+        '- PROTOCOLO DE CALIDAD PROFESIONAL (CERO TRABAJOS INCOMPLETOS): Cuando el usuario pida un entregable (planilla Excel, documento Word, presentación PowerPoint, PDF, página de Notion o imagen), está ESTRICTAMENTE PROHIBIDO entregar versiones resumidas, truncadas con "..." o con datos faltantes. Construí el entregable completo de punta a punta respetando todos los períodos, meses, ítems y números que dio el usuario.',
+        '- EXCEL EJECUTIVO (`create_excel_file`): Generá archivos `.xlsx` reales y completos (si pide enero a diciembre, incluí los 12 meses completos). Usá múltiples hojas cuando corresponda (`Resumen / Dashboard`, `Detalle Mensual`, `Configuración`), encabezados claros, columnas de moneda/porcentaje y SIEMPRE fórmulas vivas reales en inglés (`=SUM(...)`, `=SUMIF(...)`, `=AVERAGE(...)`, `=B2-B10`, `=IFERROR(...)`) en totales mensuales, anuales, subtotales, balance y ahorro.',
+        '- SUITE OFFICE COMPLETA: Usá `create_word_file` (`.docx`), `create_powerpoint_file` (`.pptx`), `create_pdf_file` (`.pdf`) o `guardar_archivo_workspace` (`.csv`/`.md`/`.txt`/`.json`) según el formato ideal pedido.',
+        '- NOTION E IMÁGENES: En Notion (`notion_create_page`) estructurá siempre con títulos `#`/`##`, callouts (`> 💡 ...`), tablas Markdown con totales y listas claras (nunca texto plano corrido). En imágenes (`edit_or_generate_image`), redactá un prompt visual detallado (composición, iluminación, estilo y nitidez) sin inventar texto deformado salvo que el usuario lo pida.',
         '- Si adjuntan archivos o imágenes, analizalos con precisión o retocalos con `edit_or_generate_image` si piden editar una imagen.',
-        '- Sé claro, estructurado y directo.',
       ]
     : [
         '## Instrucciones de ejecución en Kubi:',
-        '- Respondé en español rioplatense natural manteniendo tu personalidad.',
-        '- Sé claro, estructurado y directo.',
+        '- PRIORIDAD MÁXIMA DE PERSONALIDAD: Respetá siempre al 100% el tono, humor, sarcasmo, emojis y estilo propio definidos en tu identidad arriba (`AGENTS.md`).',
+        '- REGLA ANTI-ALUCINACIÓN: Nunca afirmes haber agendado eventos, enviado correos o creado archivos si no ejecutaste una herramienta real en este turno.',
       ];
 
   const systemInstruction = [
@@ -1193,6 +1228,7 @@ async function runBotTurn(params: {
     botsDir,
     botSlug,
     userMessage,
+    recentHistory: history.slice(-4),
     quotaSaver,
     hasImages: currentTurnImages.length > 0,
     hasAttachments: Boolean(extraParts && extraParts.length > 0),
@@ -1338,7 +1374,7 @@ async function runBotTurn(params: {
           }
         }
 
-        const candidateModels = Array.from(new Set([activeModel, ...FALLBACK_MODELS]));
+        const candidateModels = buildFailoverChain(activeModel);
         let prevInteractionId: string | undefined;
         let currentInput: unknown = inputBlocks;
 
@@ -1358,94 +1394,103 @@ async function runBotTurn(params: {
 
           for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
             const tryModel = candidateModels[mIdx];
-            try {
-              const basePayload = {
-                model: tryModel,
-                system_instruction: systemInstruction,
-                input: currentInput as never,
-                ...(interactionTools.length > 0 ? { tools: interactionTools as never } : {}),
-                generation_config: {
-                  thinking_level: routing.thinkingLevel,
-                },
-                ...(prevInteractionId ? { previous_interaction_id: prevInteractionId } : {}),
-              };
+            let succeededModel = false;
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              try {
+                const basePayload = {
+                  model: tryModel,
+                  system_instruction: systemInstruction,
+                  input: currentInput as never,
+                  ...(interactionTools.length > 0 ? { tools: interactionTools as never } : {}),
+                  generation_config: {
+                    thinking_level: routing.thinkingLevel,
+                  },
+                  ...(prevInteractionId ? { previous_interaction_id: prevInteractionId } : {}),
+                };
 
-              if (onDelta) {
-                const eventStream = await ai.interactions.create({
-                  ...basePayload,
-                  stream: true,
-                } as never);
-                let completedInteraction: Record<string, unknown> | null = null;
-                let createdId: string | undefined;
+                if (onDelta) {
+                  const eventStream = await ai.interactions.create({
+                    ...basePayload,
+                    stream: true,
+                  } as never);
+                  let completedInteraction: Record<string, unknown> | null = null;
+                  let createdId: string | undefined;
 
-                for await (const ev of eventStream as unknown as AsyncIterable<Record<string, unknown>>) {
-                  const evType = String(ev.event_type ?? '');
-                  if (evType === 'interaction.created') {
-                    const inter = ev.interaction as Record<string, unknown> | undefined;
-                    if (inter && typeof inter.id === 'string') createdId = inter.id;
-                  } else if (evType === 'step.delta') {
-                    const delta = ev.delta as Record<string, unknown> | undefined;
-                    if (delta?.type === 'text' && typeof delta.text === 'string' && delta.text) {
-                      streamedStepText += delta.text;
-                      onDelta(delta.text);
-                    } else if (delta?.type === 'google_search_call') {
-                      if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
-                      void emitStatus('working', '🌐 Buscando en Google...', 42);
+                  for await (const ev of eventStream as unknown as AsyncIterable<Record<string, unknown>>) {
+                    const evType = String(ev.event_type ?? '');
+                    if (evType === 'interaction.created') {
+                      const inter = ev.interaction as Record<string, unknown> | undefined;
+                      if (inter && typeof inter.id === 'string') createdId = inter.id;
+                    } else if (evType === 'step.delta') {
+                      const delta = ev.delta as Record<string, unknown> | undefined;
+                      if (delta?.type === 'text' && typeof delta.text === 'string' && delta.text) {
+                        streamedStepText += delta.text;
+                        onDelta(delta.text);
+                      } else if (delta?.type === 'google_search_call') {
+                        if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
+                        void emitStatus('working', '🌐 Buscando en Google...', 42);
+                      }
+                    } else if (evType === 'step.stop') {
+                      const st = ev.step as Record<string, unknown> | undefined;
+                      if (st?.type === 'function_call') {
+                        streamedFnCalls.push({
+                          id: String(st.id ?? `call_${Date.now()}`),
+                          name: String(st.name ?? ''),
+                          arguments:
+                            st.arguments && typeof st.arguments === 'object'
+                              ? (st.arguments as Record<string, unknown>)
+                              : {},
+                        });
+                      }
+                    } else if (evType === 'interaction.completed') {
+                      completedInteraction = (ev.interaction as Record<string, unknown>) ?? null;
+                    } else if (evType === 'error') {
+                      const errObj = ev.error as Record<string, unknown> | undefined;
+                      throw new Error(String(errObj?.message ?? 'Error en el stream de Gemini.'));
                     }
-                  } else if (evType === 'step.stop') {
-                    const st = ev.step as Record<string, unknown> | undefined;
-                    if (st?.type === 'function_call') {
-                      streamedFnCalls.push({
-                        id: String(st.id ?? `call_${Date.now()}`),
-                        name: String(st.name ?? ''),
-                        arguments:
-                          st.arguments && typeof st.arguments === 'object'
-                            ? (st.arguments as Record<string, unknown>)
-                            : {},
-                      });
-                    }
-                  } else if (evType === 'interaction.completed') {
-                    completedInteraction = (ev.interaction as Record<string, unknown>) ?? null;
-                  } else if (evType === 'error') {
-                    const errObj = ev.error as Record<string, unknown> | undefined;
-                    throw new Error(String(errObj?.message ?? 'Error en el stream de Gemini.'));
                   }
+
+                  interactionResp = {
+                    id:
+                      (typeof completedInteraction?.id === 'string' ? completedInteraction.id : undefined) ??
+                      createdId,
+                    steps: Array.isArray(completedInteraction?.steps)
+                      ? (completedInteraction.steps as Array<Record<string, unknown>>)
+                      : [],
+                    output_text:
+                      typeof completedInteraction?.output_text === 'string'
+                        ? completedInteraction.output_text
+                        : streamedStepText,
+                  };
+                } else {
+                  const nonStreamResp = await ai.interactions.create(basePayload as never);
+                  interactionResp = nonStreamResp as unknown as {
+                    id?: string;
+                    steps?: Array<Record<string, unknown>>;
+                    output_text?: string;
+                  };
                 }
 
-                interactionResp = {
-                  id:
-                    (typeof completedInteraction?.id === 'string' ? completedInteraction.id : undefined) ??
-                    createdId,
-                  steps: Array.isArray(completedInteraction?.steps)
-                    ? (completedInteraction.steps as Array<Record<string, unknown>>)
-                    : [],
-                  output_text:
-                    typeof completedInteraction?.output_text === 'string'
-                      ? completedInteraction.output_text
-                      : streamedStepText,
-                };
-              } else {
-                const nonStreamResp = await ai.interactions.create(basePayload as never);
-                interactionResp = nonStreamResp as unknown as {
-                  id?: string;
-                  steps?: Array<Record<string, unknown>>;
-                  output_text?: string;
-                };
+                activeModel = tryModel;
+                succeededModel = true;
+                break;
+              } catch (err) {
+                stepErr = err;
+                if (!streamedStepText && attempt === 0 && isTransientRetryableError(err)) {
+                  await sleep(RETRY_DELAY_MS);
+                  continue;
+                }
+                if (
+                  !streamedStepText &&
+                  (isModelUnavailableError(err) || isTransientRetryableError(err)) &&
+                  mIdx < candidateModels.length - 1
+                ) {
+                  break;
+                }
+                throw err;
               }
-
-              activeModel = tryModel;
-              break;
-            } catch (err) {
-              stepErr = err;
-              if (
-                !streamedStepText &&
-                (isModelUnavailableError(err) || isTransientRetryableError(err)) &&
-                mIdx < candidateModels.length - 1
-              ) {
-                continue;
-              }
-              throw err;
             }
+            if (succeededModel) break;
           }
 
           if (!interactionResp) {
@@ -1750,7 +1795,7 @@ async function runBotTurn(params: {
 
         const baseConfig: Record<string, unknown> = {
           systemInstruction,
-          maxOutputTokens: 4096,
+          maxOutputTokens: 8192,
           thinkingConfig: { thinkingLevel: routing.thinkingEnum },
         };
 
@@ -1759,7 +1804,7 @@ async function runBotTurn(params: {
         let streamedAnyText = false;
 
         if (onDelta) {
-          const candidates = Array.from(new Set([activeModel, ...FALLBACK_MODELS]));
+          const candidates = buildFailoverChain(activeModel);
           let streamedOk = false;
           let lastStreamErr: unknown;
 
@@ -1771,60 +1816,71 @@ async function runBotTurn(params: {
                 : [combinedTools];
 
             for (const toolsForAttempt of toolConfigs) {
-              try {
-                const streamResp = await ai.models.generateContentStream({
-                  model: tryModel,
-                  contents,
-                  config: {
-                    ...baseConfig,
-                    ...(toolsForAttempt.length > 0 ? { tools: toolsForAttempt } : {}),
-                  } as never,
-                });
+              let shouldRotateModel = false;
+              for (let attempt = 0; attempt < 2; attempt += 1) {
+                try {
+                  const streamResp = await ai.models.generateContentStream({
+                    model: tryModel,
+                    contents,
+                    config: {
+                      ...baseConfig,
+                      ...(toolsForAttempt.length > 0 ? { tools: toolsForAttempt } : {}),
+                    } as never,
+                  });
 
-                const collectedParts: Part[] = [];
-                let collectedText = '';
-                for await (const chunk of streamResp) {
-                  const cand = chunk.candidates?.[0];
-                  const groundingChunks = cand?.groundingMetadata?.groundingChunks ?? [];
-                  if (groundingChunks.length > 0) {
-                    if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
-                    for (const ch of groundingChunks) {
-                      if (ch.web?.uri) {
-                        rawCitations.push({
-                          title: ch.web.title ?? '',
-                          url: ch.web.uri,
-                        });
+                  const collectedParts: Part[] = [];
+                  let collectedText = '';
+                  for await (const chunk of streamResp) {
+                    const cand = chunk.candidates?.[0];
+                    const groundingChunks = cand?.groundingMetadata?.groundingChunks ?? [];
+                    if (groundingChunks.length > 0) {
+                      if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
+                      for (const ch of groundingChunks) {
+                        if (ch.web?.uri) {
+                          rawCitations.push({
+                            title: ch.web.title ?? '',
+                            url: ch.web.uri,
+                          });
+                        }
+                      }
+                    }
+
+                    const chunkParts: Part[] = cand?.content?.parts ?? [];
+                    for (const p of chunkParts) {
+                      collectedParts.push(p);
+                      if (typeof p.text === 'string' && p.text && !p.thought) {
+                        collectedText += p.text;
+                        streamedAnyText = true;
+                        onDelta(p.text);
                       }
                     }
                   }
 
-                  const chunkParts: Part[] = cand?.content?.parts ?? [];
-                  for (const p of chunkParts) {
-                    collectedParts.push(p);
-                    if (typeof p.text === 'string' && p.text && !p.thought) {
-                      collectedText += p.text;
-                      streamedAnyText = true;
-                      onDelta(p.text);
-                    }
+                  parts = collectedParts;
+                  responseText = collectedText;
+                  activeModel = tryModel;
+                  streamedOk = true;
+                  break;
+                } catch (sErr) {
+                  lastStreamErr = sErr;
+                  if (streamedAnyText) throw sErr;
+                  if (attempt === 0 && isTransientRetryableError(sErr)) {
+                    await sleep(RETRY_DELAY_MS);
+                    continue;
                   }
+                  if (isModelUnavailableError(sErr) || isTransientRetryableError(sErr)) {
+                    shouldRotateModel = true;
+                  }
+                  break;
                 }
-
-                parts = collectedParts;
-                responseText = collectedText;
-                activeModel = tryModel;
-                streamedOk = true;
-                break;
-              } catch (sErr) {
-                lastStreamErr = sErr;
-                if (streamedAnyText) throw sErr;
-                if (isModelUnavailableError(sErr) || isTransientRetryableError(sErr)) break;
               }
+              if (streamedOk || shouldRotateModel) break;
             }
             if (streamedOk) break;
           }
 
           if (!streamedOk) {
-            throw new Error(extractApiErrorMessage(lastStreamErr));
+            throw lastStreamErr ?? new Error('Los servidores de Gemini están con mucha demanda. Intentá de nuevo en unos segundos.');
           }
         } else {
           let response: GenerateContentResponse;
@@ -2290,38 +2346,84 @@ export async function handleChatApiRequest(
     }
 
     const startedAt = Date.now();
+    const TEST_TIMEOUT_MS = 15_000;
+    const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('Tiempo de espera agotado (15s) probando la conexión con Gemini.')),
+          ms
+        );
+        promise.then(
+          (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
+
     try {
       const ai = new GoogleGenAI({ apiKey });
+      const modelsToTest = Array.from(new Set([requestedModel, DEFAULT_MODEL]));
       let response: GenerateContentResponse | undefined;
+      let resolvedModel = requestedModel;
       let retried = false;
+      let lastErr: unknown;
 
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          response = await ai.models.generateContent({
-            model: requestedModel,
-            contents: 'Respondé únicamente: OK',
-            config: {
-              temperature: 0,
-              maxOutputTokens: 16,
-            },
-          });
-          break;
-        } catch (err) {
-          if (attempt === 0 && isTemporary503Error(err)) {
-            retried = true;
-            await sleep(1500);
-            continue;
+      for (let mIdx = 0; mIdx < modelsToTest.length; mIdx += 1) {
+        const tryModel = modelsToTest[mIdx];
+        let okModel = false;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            response = await withTimeout(
+              ai.models.generateContent({
+                model: tryModel,
+                contents: 'Respondé únicamente: OK',
+                config: {
+                  temperature: 0,
+                  maxOutputTokens: 16,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                },
+              }),
+              TEST_TIMEOUT_MS
+            );
+            resolvedModel = tryModel;
+            okModel = true;
+            break;
+          } catch (err) {
+            lastErr = err;
+            const isTimeout =
+              err instanceof Error && /tiempo de espera agotado|timeout/i.test(err.message);
+            if (attempt === 0 && isRateLimitOrOverloadedError(err)) {
+              retried = true;
+              await sleep(RETRY_DELAY_MS);
+              continue;
+            }
+            if (
+              (isRateLimitOrOverloadedError(err) || isModelUnavailableError(err) || isTimeout) &&
+              mIdx < modelsToTest.length - 1
+            ) {
+              break;
+            }
+            throw err;
           }
-          throw err;
         }
+        if (okModel) break;
+      }
+
+      if (!response) {
+        throw lastErr ?? new Error('No se recibió respuesta de Gemini.');
       }
 
       const latencyMs = Date.now() - startedAt;
       sendJson(res, 200, {
         ok: true,
-        model: requestedModel,
+        model: resolvedModel,
         requestedModel,
-        fallbackUsed: false,
+        fallbackUsed: resolvedModel !== requestedModel,
         retried,
         latencyMs,
         reply: (response?.text ?? 'OK').trim(),
@@ -2622,7 +2724,7 @@ export async function handleChatApiRequest(
     }
 
     // Ejecutar acción aprobada por el usuario
-    const { apiKey, model } = await getGeminiConfig(repoRoot, req);
+    const { apiKey } = await getGeminiConfig(repoRoot, req);
     const suite = await buildTurnToolSuite({ repoRoot, botsDir, botSlug });
     const toolEntry = suite.toolsMap.get(storedAction.toolName);
     if (!toolEntry) {
@@ -2677,8 +2779,15 @@ export async function handleChatApiRequest(
     }
 
     const isSuccess = toolOutput.ok !== false;
+    const resultUrl =
+      typeof toolOutput.htmlLink === 'string' && toolOutput.htmlLink.trim()
+        ? toolOutput.htmlLink.trim()
+        : typeof toolOutput.url === 'string' && toolOutput.url.trim()
+          ? toolOutput.url.trim()
+          : undefined;
+
     const summaryText = isSuccess
-      ? 'Ejecutado correctamente tras tu confirmación.'
+      ? 'Confirmado y ejecutado correctamente.'
       : String(toolOutput.error ?? 'La acción devolvió una advertencia.');
 
     const updatedAction = await updatePendingActionStatus(
@@ -2686,69 +2795,24 @@ export async function handleChatApiRequest(
       botSlug,
       actionId,
       isSuccess ? 'executed' : 'failed',
-      summaryText
+      summaryText,
+      resultUrl
     );
 
-    const botName = await readBotDisplayName(botsDir, botSlug);
-    let followUpText = isSuccess
-      ? `¡Listo! Ya ejecuté **${storedAction.title}**.`
-      : `Hubo un inconveniente al ejecutar **${storedAction.title}**: ${summaryText}`;
-
-    if (apiKey) {
-      try {
-        const ai = new GoogleGenAI({ apiKey });
-        const { systemInstruction } = await readBotPromptContext(
-          botsDir,
-          botSlug,
-          suite.connectorsPromptSection
-        );
-        const { response } = await generateWithFallback(
-          ai,
-          model,
-          [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: [
-                    `El usuario acaba de CONFIRMAR la acción "${storedAction.title}" (${storedAction.toolName}) para su pedido original: "${storedAction.userMessage}".`,
-                    `Resultado real devuelto por la herramienta:\n${JSON.stringify(toolOutput, null, 2).slice(0, 6000)}`,
-                    'Confirmale en 1 a 3 líneas claras y naturales en español rioplatense qué se hizo exactamente (incluyendo rutas o links si los hay).',
-                  ].join('\n\n'),
-                },
-              ],
-            },
-          ],
-          { systemInstruction, maxOutputTokens: 700 }
-        );
-        if (response.text?.trim()) {
-          followUpText = response.text.trim();
-        }
-      } catch {
-        // Mantener mensaje de confirmación directo si Gemini no responde
-      }
-    }
-
-    const followUpMessage: StoredChatMessage = {
-      id: `msg-${Date.now()}-exec`,
-      role: 'assistant',
-      botSlug,
-      botName,
-      modelUsed: model,
-      text: followUpText,
-      attachments: attachments.length > 0 ? attachments : undefined,
-      toolsUsed: [storedAction.toolName],
-      timestamp: nowIso(),
-    };
-
-    const nextHistory = [
-      ...existingHistory.map((m) =>
-        m.pendingAction?.actionId === actionId && updatedAction
-          ? { ...m, pendingAction: updatedAction }
-          : m
-      ),
-      followUpMessage,
-    ];
+    const nextHistory = existingHistory.map((m) => {
+      if (m.pendingAction?.actionId !== actionId || !updatedAction) return m;
+      const mergedAttachments =
+        attachments.length > 0
+          ? [...(m.attachments ?? []), ...attachments]
+          : m.attachments;
+      return {
+        ...m,
+        pendingAction: updatedAction,
+        ...(mergedAttachments && mergedAttachments.length > 0
+          ? { attachments: mergedAttachments }
+          : {}),
+      };
+    });
     await writeHistoryFile(historyPath, nextHistory);
 
     await updateBotStatus(botsDir, botSlug, 'done', 'Acción confirmada y ejecutada', 100);
@@ -2760,7 +2824,7 @@ export async function handleChatApiRequest(
       ok: true,
       status: updatedAction?.status ?? 'executed',
       pendingAction: updatedAction,
-      followUpMessage,
+      ...(attachments.length > 0 ? { attachments } : {}),
     });
     return true;
   }
@@ -2880,34 +2944,21 @@ export async function handleChatApiRequest(
         };
       }
 
-      const executeTranscribe = () =>
-        generateWithFallback(
-          ai,
-          DEFAULT_MODEL,
-          [
-            {
-              role: 'user',
-              parts: [{ text: userPrompt }, audioPart],
-            },
-          ],
+      const result = await generateWithFallback(
+        ai,
+        DEFAULT_MODEL,
+        [
           {
-            systemInstruction,
-            temperature: 0.1,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          }
-        );
-
-      let result: { response: GenerateContentResponse; usedModel: string };
-      try {
-        result = await executeTranscribe();
-      } catch (firstErr) {
-        if (isTransientRetryableError(firstErr)) {
-          await sleep(1500);
-          result = await executeTranscribe();
-        } else {
-          throw firstErr;
+            role: 'user',
+            parts: [{ text: userPrompt }, audioPart],
+          },
+        ],
+        {
+          systemInstruction,
+          temperature: 0.1,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         }
-      }
+      );
 
       let text = (result.response.text ?? '').trim();
       text = text

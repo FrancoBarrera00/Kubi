@@ -665,6 +665,23 @@ function botsLiveApiPlugin(): Plugin {
       return;
     }
 
+    // Habilitar CORS local para localhost y 127.0.0.1 (incluyendo preflight OPTIONS)
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    if (/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Accept, x-gemini-api-key, x-gemini-model, x-gemini-quota-saver, x-voice-mime-type, x-voice-context-hint, x-voice-duration-sec'
+      );
+    }
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+
     const urlObj = new URL(rawUrl, 'http://localhost');
 
     try {

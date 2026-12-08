@@ -139,6 +139,7 @@ export interface PendingActionCardData {
   createdAt: string;
   resolvedAt?: string;
   resultSummary?: string;
+  resultUrl?: string;
 }
 
 export interface PublicConnectorStatus {
