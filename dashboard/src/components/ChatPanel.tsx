@@ -26,6 +26,9 @@ import {
   Sparkles,
   Mic,
   Square,
+  Pause,
+  Play,
+  RotateCcw,
   Zap,
   Hand,
   Music,
@@ -131,7 +134,7 @@ function formatBytes(bytes: number): string {
 function formatVoiceDuration(totalSeconds: number): string {
   const mins = Math.floor(totalSeconds / 60);
   const secs = totalSeconds % 60;
-  return `${mins}:${secs.toString().padStart(2, '0')}`;
+  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -507,6 +510,7 @@ export function ChatPanel({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [streamingStarted, setStreamingStarted] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
@@ -717,7 +721,7 @@ export function ChatPanel({
 
   // Inactividad prolongada (~45s sin actividad) -> siesta / relax automático hasta que el usuario vuelva
   useEffect(() => {
-    if (sending || voice.isRecording || voice.isTranscribing) {
+    if (sending || voice.isRecording || voice.isPaused || voice.isTranscribing) {
       setIdleRelax(false);
       return;
     }
@@ -736,10 +740,10 @@ export function ChatPanel({
       window.removeEventListener('pointerdown', resetIdle);
       window.removeEventListener('keydown', resetIdle);
     };
-  }, [sending, voice.isRecording, voice.isTranscribing, stickerChatKey]);
+  }, [sending, voice.isRecording, voice.isPaused, voice.isTranscribing, stickerChatKey]);
 
   const effectiveRelax =
-    (manualRelax || idleRelax) && !voice.isRecording && !sending && !headerDancing;
+    (manualRelax || idleRelax) && !voice.isRecording && !voice.isPaused && !sending && !headerDancing;
 
   // Soporte dual: mantener presionado (>= 320ms) detiene al soltar; toque rápido queda grabando
   useEffect(() => {
@@ -1375,35 +1379,161 @@ export function ChatPanel({
           setReactionSignal({ kind: hasDeliverable ? 'celebrate' : 'wave', nonce: Date.now() });
         }
       } else if (bot) {
+        const streamMsgId = `stream-${Date.now()}`;
+        let streamBubbleCreated = false;
+        let receivedDone = false;
+
         const res = await fetch('/api/chat', {
           method: 'POST',
-          headers: buildGeminiHeaders({ 'Content-Type': 'application/json' }),
+          headers: buildGeminiHeaders({
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
+          }),
           body: JSON.stringify({
             botSlug: bot.slug,
             message: text,
             history: messages.slice(-12),
+            stream: true,
             ...(uploads.length > 0 ? { uploads } : {}),
           }),
         });
-        const data = (await res.json()) as {
-          message?: ChatMessage;
-          error?: string;
-        };
-        if (!res.ok) throw new Error(data.error || 'Error enviando mensaje.');
-        if (data.message) {
-          setMessages((prev) => [...prev, data.message!]);
-          const hasDeliverable =
-            (data.message.attachments && data.message.attachments.length > 0) ||
-            data.message.toolsUsed?.some((t) =>
-              /guardar_archivo_workspace|excel|xlsx|csv|md/i.test(t)
-            ) ||
-            resolveMessageDownloads(data.message, allBots, readyFiles).length > 0;
-          setReactionSignal({ kind: hasDeliverable ? 'celebrate' : 'wave', nonce: Date.now() });
+
+        const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+
+        if (!res.ok) {
+          let errMsg = 'Error enviando mensaje.';
+          try {
+            const errJson = (await res.json()) as { error?: string };
+            if (errJson.error) errMsg = errJson.error;
+          } catch {
+            // Ignorar
+          }
+          throw new Error(errMsg);
+        }
+
+        if (contentType.includes('text/event-stream') && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let sseBuffer = '';
+
+          const handleSseEvent = (eventName: string, rawData: string) => {
+            if (!rawData) return;
+            let parsed: Record<string, unknown>;
+            try {
+              parsed = JSON.parse(rawData) as Record<string, unknown>;
+            } catch {
+              return;
+            }
+
+            if (eventName === 'delta') {
+              const chunk = typeof parsed.text === 'string' ? parsed.text : '';
+              if (!chunk) return;
+              if (!streamBubbleCreated) {
+                streamBubbleCreated = true;
+                setStreamingStarted(true);
+                const initialStreamMsg: ChatMessage = {
+                  id: streamMsgId,
+                  role: 'assistant',
+                  botSlug: bot.slug,
+                  botName: bot.name,
+                  text: chunk,
+                  timestamp: new Date().toISOString(),
+                };
+                setMessages((prev) => [...prev, initialStreamMsg]);
+              } else {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === streamMsgId ? { ...m, text: `${m.text}${chunk}` } : m
+                  )
+                );
+              }
+            } else if (eventName === 'done') {
+              receivedDone = true;
+              const finalMsg = parsed.message as ChatMessage | undefined;
+              if (finalMsg) {
+                setMessages((prev) =>
+                  streamBubbleCreated
+                    ? prev.map((m) => (m.id === streamMsgId ? finalMsg : m))
+                    : [...prev, finalMsg]
+                );
+                const hasDeliverable =
+                  (finalMsg.attachments && finalMsg.attachments.length > 0) ||
+                  finalMsg.toolsUsed?.some((t) =>
+                    /guardar_archivo_workspace|excel|xlsx|csv|md/i.test(t)
+                  ) ||
+                  resolveMessageDownloads(finalMsg, allBots, readyFiles).length > 0;
+                setReactionSignal({
+                  kind: hasDeliverable ? 'celebrate' : 'nod',
+                  nonce: Date.now(),
+                });
+              }
+            } else if (eventName === 'error') {
+              const msg =
+                typeof parsed.error === 'string' && parsed.error
+                  ? parsed.error
+                  : 'Error en la respuesta en vivo.';
+              throw new Error(msg);
+            }
+          };
+
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              sseBuffer += decoder.decode(value, { stream: true });
+              const frames = sseBuffer.split('\n\n');
+              sseBuffer = frames.pop() ?? '';
+
+              for (const frame of frames) {
+                const lines = frame.split(/\r?\n/);
+                let evName = 'message';
+                const dataLines: string[] = [];
+                for (const line of lines) {
+                  if (line.startsWith('event:')) {
+                    evName = line.slice(6).trim();
+                  } else if (line.startsWith('data:')) {
+                    dataLines.push(line.slice(5).trim());
+                  }
+                }
+                if (dataLines.length > 0) {
+                  handleSseEvent(evName, dataLines.join('\n'));
+                }
+              }
+            }
+          } catch (streamErr) {
+            if (streamBubbleCreated && !receivedDone) {
+              setMessages((prev) => prev.filter((m) => m.id !== streamMsgId));
+            }
+            throw streamErr;
+          }
+
+          if (!receivedDone && streamBubbleCreated) {
+            setReactionSignal({ kind: 'nod', nonce: Date.now() });
+          }
+        } else {
+          const data = (await res.json()) as {
+            message?: ChatMessage;
+            error?: string;
+          };
+          if (data.message) {
+            setMessages((prev) => [...prev, data.message!]);
+            const hasDeliverable =
+              (data.message.attachments && data.message.attachments.length > 0) ||
+              data.message.toolsUsed?.some((t) =>
+                /guardar_archivo_workspace|excel|xlsx|csv|md/i.test(t)
+              ) ||
+              resolveMessageDownloads(data.message, allBots, readyFiles).length > 0;
+            setReactionSignal({
+              kind: hasDeliverable ? 'celebrate' : 'nod',
+              nonce: Date.now(),
+            });
+          }
         }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error inesperado en el chat.');
     } finally {
+      setStreamingStarted(false);
       setSending(false);
     }
   };
@@ -2323,7 +2453,7 @@ export function ChatPanel({
             })
           )}
 
-          {sending && (
+          {sending && !streamingStarted && (
             <div className="fb-typing-row">
               <BotAvatar
                 bot={
@@ -2353,11 +2483,28 @@ export function ChatPanel({
           <div className="kubo-voice-error" role="status" aria-live="polite">
             <Mic size={13} />
             <span>{voice.error}</span>
+            {voice.hasRetryableAudio && (
+              <button
+                type="button"
+                className="kubo-voice-retry-btn"
+                onClick={() => void voice.retryTranscription()}
+                disabled={voice.isTranscribing}
+                title="Volver a enviar el audio ya grabado sin hablar de nuevo"
+              >
+                <RotateCcw size={12} />
+                <span>
+                  Reintentar
+                  {voice.retryAudioDurationSec > 0
+                    ? ` (${formatVoiceDuration(voice.retryAudioDurationSec)})`
+                    : ''}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               className="kubo-voice-error-close"
-              onClick={voice.clearError}
-              aria-label="Cerrar aviso de micrófono"
+              onClick={voice.hasRetryableAudio ? voice.discardRetryAudio : voice.clearError}
+              aria-label={voice.hasRetryableAudio ? 'Descartar audio y cerrar' : 'Cerrar aviso de micrófono'}
             >
               <X size={12} />
             </button>
@@ -2418,9 +2565,9 @@ export function ChatPanel({
           )}
 
           <form
-            className={`fb-composer-box ${voice.isRecording ? 'is-voice-recording' : ''} ${
-              voice.isTranscribing ? 'is-voice-transcribing' : ''
-            }`}
+            className={`fb-composer-box ${voice.isRecording || voice.isPaused ? 'is-voice-recording' : ''} ${
+              voice.isPaused ? 'is-voice-paused' : ''
+            } ${voice.isTranscribing ? 'is-voice-transcribing' : ''}`}
             onSubmit={(e) => {
               e.preventDefault();
               void handleSend();
@@ -2437,9 +2584,12 @@ export function ChatPanel({
                 e.target.value = '';
               }}
             />
-            {voice.isRecording ? (
+            {voice.isRecording || voice.isPaused ? (
               <div className="kubo-voice-live-bar" role="status" aria-live="polite">
-                <span className="kubo-voice-live-dot" aria-hidden="true" />
+                <span
+                  className={`kubo-voice-live-dot ${voice.isPaused ? 'is-paused' : ''}`}
+                  aria-hidden="true"
+                />
                 <div className="kubo-voice-wave" aria-hidden="true">
                   {voice.waveBars.map((level, idx) => (
                     <span
@@ -2451,11 +2601,22 @@ export function ChatPanel({
                 </div>
                 <span className="kubo-voice-timer">{formatVoiceDuration(voice.elapsedSec)}</span>
                 <span className="kubo-voice-mode-hint">
-                  {voiceAutoSend
-                    ? 'Auto · envía al terminar'
-                    : 'Manual · revisás antes de enviar'}
+                  {voice.isPaused
+                    ? 'Pausado · reanudá o tocá Detener'
+                    : voiceAutoSend
+                      ? 'Auto · envía al terminar'
+                      : 'Manual · revisás antes de enviar'}
                 </span>
                 <div className="kubo-voice-live-actions">
+                  <button
+                    type="button"
+                    className="kubo-voice-pause-btn"
+                    onClick={voice.isPaused ? voice.resumeRecording : voice.pauseRecording}
+                    title={voice.isPaused ? 'Reanudar grabación' : 'Pausar grabación'}
+                    aria-label={voice.isPaused ? 'Reanudar grabación' : 'Pausar grabación'}
+                  >
+                    {voice.isPaused ? <Play size={13} fill="currentColor" /> : <Pause size={13} />}
+                  </button>
                   <button
                     type="button"
                     className="kubo-voice-cancel-btn"

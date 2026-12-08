@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   GoogleGenAI,
+  ThinkingLevel,
   type Content,
   type FunctionDeclaration,
   type GenerateContentResponse,
@@ -49,11 +50,76 @@ import type { InlineImageInput } from './tools/nanoBanana';
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_MODEL = 'gemini-4-hydrogen';
+export const DEEP_MODEL = 'gemini-4-neon';
 const FALLBACK_MODELS = ['gemini-3.8-flash'];
 
 function normalizeModel(raw?: string): string {
   const trimmed = (raw ?? '').trim();
   return trimmed || DEFAULT_MODEL;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransientRetryableError(err: unknown): boolean {
+  const msg = extractApiErrorMessage(err).toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('unavailable') ||
+    msg.includes('overloaded') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('rate limit') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    msg.includes('socket hang up')
+  );
+}
+
+function selectChatModelAndThinking(params: {
+  configuredModel: string;
+  userMessage: string;
+  extraParts?: Part[];
+}): { model: string; thinkingLevel: 'low' | 'medium'; thinkingEnum: ThinkingLevel } {
+  const { configuredModel, userMessage, extraParts } = params;
+  const normalized = normalizeModel(configuredModel);
+
+  const hasComplexUploads = (extraParts ?? []).some(
+    (p) =>
+      Boolean(p.fileData?.fileUri) ||
+      p.inlineData?.mimeType === 'application/pdf' ||
+      (typeof p.text === 'string' && p.text.length > 6000)
+  );
+  const asksDeepAnalysis =
+    /\b(?:analiz[aá]\s+(?:en\s+profundidad|a\s+fondo|detalladamente|completamente)|auditor[ií]a\s+completa|plan\s+estrat[eé]gico|arquitectura\s+completa|compar[aá]\s+en\s+detalle|m[uú]ltiples\s+herramientas|investigaci[oó]n\s+profunda)\b/i.test(
+      userMessage
+    );
+
+  // Si el usuario subió archivos complejos o pidió análisis profundo -> Neon
+  if (hasComplexUploads || asksDeepAnalysis) {
+    const useMedium = normalized === DEEP_MODEL || hasComplexUploads;
+    return {
+      model: DEEP_MODEL,
+      thinkingLevel: useMedium ? 'medium' : 'low',
+      thinkingEnum: useMedium ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+    };
+  }
+
+  // Conversación normal y rápida -> Hydrogen con thinkingLevel 'low' (primer token ~1s)
+  if (normalized === DEEP_MODEL) {
+    return {
+      model: DEFAULT_MODEL,
+      thinkingLevel: 'low',
+      thinkingEnum: ThinkingLevel.LOW,
+    };
+  }
+
+  return {
+    model: normalized,
+    thinkingLevel: 'low',
+    thinkingEnum: ThinkingLevel.LOW,
+  };
 }
 
 function extractApiErrorMessage(err: unknown): string {
@@ -897,6 +963,8 @@ async function runBotTurn(params: {
   currentTurnImages?: InlineImageInput[];
   teamId?: string;
   req?: IncomingMessage;
+  onDelta?: (chunk: string) => void;
+  onStatus?: (taskLabel: string, progress: number) => void;
 }): Promise<{
   botName: string;
   reply: string;
@@ -918,6 +986,8 @@ async function runBotTurn(params: {
     currentTurnImages = [],
     teamId,
     req,
+    onDelta,
+    onStatus,
   } = params;
 
   const { apiKey, model } = await getGeminiConfig(repoRoot, req);
@@ -941,6 +1011,15 @@ async function runBotTurn(params: {
   let pendingAction: PendingActionCardData | undefined;
   let suggestedConnector: SuggestedConnectorRef | undefined;
 
+  const emitStatus = async (
+    state: 'idle' | 'thinking' | 'working' | 'waiting_approval' | 'done',
+    taskLabel: string,
+    progress: number
+  ) => {
+    onStatus?.(taskLabel, progress);
+    await updateBotStatus(botsDir, botSlug, state, taskLabel, progress);
+  };
+
   const toolCtx: UnifiedToolExecutionContext = {
     repoRoot,
     botsDir,
@@ -963,8 +1042,7 @@ async function runBotTurn(params: {
     onSuggestedConnector: (info) => {
       suggestedConnector = info;
     },
-    onStatusUpdate: (taskLabel, progress) =>
-      updateBotStatus(botsDir, botSlug, 'working', taskLabel, progress),
+    onStatusUpdate: (taskLabel, progress) => emitStatus('working', taskLabel, progress),
     executeLegacyWorkspaceTool: (toolName, args) =>
       executeLegacyWorkspaceTool(
         repoRoot,
@@ -981,10 +1059,16 @@ async function runBotTurn(params: {
     extraParts && extraParts.length > 0
       ? 'Analizando adjunto...'
       : 'Pensando...';
-  await updateBotStatus(botsDir, botSlug, 'thinking', initialTask, 18);
+  await emitStatus('thinking', initialTask, 18);
+
+  const routing = selectChatModelAndThinking({
+    configuredModel: model,
+    userMessage,
+    extraParts,
+  });
 
   let finalReply = '';
-  let activeModel = normalizeModel(model);
+  let activeModel = routing.model;
   const MAX_STEPS = 8;
 
   const hasFileUriUpload = (extraParts ?? []).some((p) => Boolean(p.fileData?.fileUri));
@@ -1053,24 +1137,105 @@ async function runBotTurn(params: {
         let currentInput: unknown = inputBlocks;
 
         for (let step = 0; step < MAX_STEPS; step += 1) {
-          let interactionResp: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
+          let interactionResp: {
+            id?: string;
+            steps?: Array<Record<string, unknown>>;
+            output_text?: string;
+          } | null = null;
           let stepErr: unknown = null;
+          let streamedStepText = '';
+          let streamedFnCalls: Array<{
+            id: string;
+            name: string;
+            arguments: Record<string, unknown>;
+          }> = [];
 
           for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
             const tryModel = candidateModels[mIdx];
             try {
-              interactionResp = await ai.interactions.create({
+              const basePayload = {
                 model: tryModel,
                 system_instruction: systemInstruction,
                 input: currentInput as never,
                 tools: interactionTools as never,
+                generation_config: {
+                  thinking_level: routing.thinkingLevel,
+                },
                 ...(prevInteractionId ? { previous_interaction_id: prevInteractionId } : {}),
-              });
+              };
+
+              if (onDelta) {
+                const eventStream = await ai.interactions.create({
+                  ...basePayload,
+                  stream: true,
+                } as never);
+                let completedInteraction: Record<string, unknown> | null = null;
+                let createdId: string | undefined;
+
+                for await (const ev of eventStream as unknown as AsyncIterable<Record<string, unknown>>) {
+                  const evType = String(ev.event_type ?? '');
+                  if (evType === 'interaction.created') {
+                    const inter = ev.interaction as Record<string, unknown> | undefined;
+                    if (inter && typeof inter.id === 'string') createdId = inter.id;
+                  } else if (evType === 'step.delta') {
+                    const delta = ev.delta as Record<string, unknown> | undefined;
+                    if (delta?.type === 'text' && typeof delta.text === 'string' && delta.text) {
+                      streamedStepText += delta.text;
+                      onDelta(delta.text);
+                    } else if (delta?.type === 'google_search_call') {
+                      if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
+                      void emitStatus('working', '🌐 Buscando en Google...', 42);
+                    }
+                  } else if (evType === 'step.stop') {
+                    const st = ev.step as Record<string, unknown> | undefined;
+                    if (st?.type === 'function_call') {
+                      streamedFnCalls.push({
+                        id: String(st.id ?? `call_${Date.now()}`),
+                        name: String(st.name ?? ''),
+                        arguments:
+                          st.arguments && typeof st.arguments === 'object'
+                            ? (st.arguments as Record<string, unknown>)
+                            : {},
+                      });
+                    }
+                  } else if (evType === 'interaction.completed') {
+                    completedInteraction = (ev.interaction as Record<string, unknown>) ?? null;
+                  } else if (evType === 'error') {
+                    const errObj = ev.error as Record<string, unknown> | undefined;
+                    throw new Error(String(errObj?.message ?? 'Error en el stream de Gemini.'));
+                  }
+                }
+
+                interactionResp = {
+                  id:
+                    (typeof completedInteraction?.id === 'string' ? completedInteraction.id : undefined) ??
+                    createdId,
+                  steps: Array.isArray(completedInteraction?.steps)
+                    ? (completedInteraction.steps as Array<Record<string, unknown>>)
+                    : [],
+                  output_text:
+                    typeof completedInteraction?.output_text === 'string'
+                      ? completedInteraction.output_text
+                      : streamedStepText,
+                };
+              } else {
+                const nonStreamResp = await ai.interactions.create(basePayload as never);
+                interactionResp = nonStreamResp as unknown as {
+                  id?: string;
+                  steps?: Array<Record<string, unknown>>;
+                  output_text?: string;
+                };
+              }
+
               activeModel = tryModel;
               break;
             } catch (err) {
               stepErr = err;
-              if (isModelUnavailableError(err) && mIdx < candidateModels.length - 1) {
+              if (
+                !streamedStepText &&
+                isModelUnavailableError(err) &&
+                mIdx < candidateModels.length - 1
+              ) {
                 continue;
               }
               throw err;
@@ -1094,10 +1259,10 @@ async function runBotTurn(params: {
 
           for (const st of steps) {
             const stRec = st as unknown as Record<string, unknown>;
-            if (st.type === 'google_search_call') {
+            if (stRec.type === 'google_search_call') {
               if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
-              await updateBotStatus(botsDir, botSlug, 'working', '🌐 Buscando en Google...', 42);
-            } else if (st.type === 'function_call') {
+              await emitStatus('working', '🌐 Buscando en Google...', 42);
+            } else if (stRec.type === 'function_call') {
               fnCallSteps.push({
                 id: String(stRec.id ?? `call_${Date.now()}`),
                 name: String(stRec.name ?? ''),
@@ -1106,7 +1271,7 @@ async function runBotTurn(params: {
                     ? (stRec.arguments as Record<string, unknown>)
                     : {},
               });
-            } else if (st.type === 'model_output' && Array.isArray(stRec.content)) {
+            } else if (stRec.type === 'model_output' && Array.isArray(stRec.content)) {
               for (const block of stRec.content as Array<Record<string, unknown>>) {
                 if (block.type === 'text' && typeof block.text === 'string') {
                   stepOutputText += block.text;
@@ -1125,14 +1290,19 @@ async function runBotTurn(params: {
             }
           }
 
-          if (fnCallSteps.length === 0) {
-            finalReply = (interactionResp.output_text ?? stepOutputText ?? '').trim();
+          const effectiveFnCalls = fnCallSteps.length > 0 ? fnCallSteps : streamedFnCalls;
+
+          if (effectiveFnCalls.length === 0) {
+            finalReply = (interactionResp.output_text ?? stepOutputText ?? streamedStepText ?? '').trim();
+            if (onDelta && !streamedStepText && finalReply) {
+              onDelta(finalReply);
+            }
             break;
           }
 
           const functionResultsInput: Array<Record<string, unknown>> = [];
 
-          for (const call of fnCallSteps) {
+          for (const call of effectiveFnCalls) {
             const toolEntry = suite.toolsMap.get(call.name);
             if (!toolEntry) {
               functionResultsInput.push({
@@ -1360,7 +1530,7 @@ async function runBotTurn(params: {
         });
       }
 
-      const contents: Content[] = history.slice(-14).map((m) => ({
+      const contents: Content[] = history.slice(-12).map((m) => ({
         role: m.role === 'user' ? 'user' : 'model',
         parts: [{ text: `${m.text}${uploadsMarker(m.uploads)}` }],
       }));
@@ -1370,50 +1540,130 @@ async function runBotTurn(params: {
 
       for (let step = 0; step < MAX_STEPS; step += 1) {
         if (step > 0) {
-          await updateBotStatus(botsDir, botSlug, 'working', 'Redactando respuesta...', 88);
+          await emitStatus('working', 'Redactando respuesta...', 88);
         }
 
-        let response: GenerateContentResponse;
-        let usedModel: string;
-        try {
-          const combinedTools: Array<Record<string, unknown>> = [];
-          if (suite.googleSearchEnabled) combinedTools.push({ googleSearch: {} });
-          if (fnDecls.length > 0) combinedTools.push({ functionDeclarations: fnDecls });
+        const combinedTools: Array<Record<string, unknown>> = [];
+        if (suite.googleSearchEnabled) combinedTools.push({ googleSearch: {} });
+        if (fnDecls.length > 0) combinedTools.push({ functionDeclarations: fnDecls });
 
-          const r = await generateWithFallback(ai, activeModel, contents, {
-            systemInstruction,
-            ...(combinedTools.length > 0 ? { tools: combinedTools } : {}),
-            maxOutputTokens: 4096,
-          });
-          response = r.response;
-          usedModel = r.usedModel;
-        } catch {
-          // Si un modelo legacy rechaza combinar googleSearch + functionDeclarations en generateContent
-          const r = await generateWithFallback(ai, activeModel, contents, {
-            systemInstruction,
-            ...(fnDecls.length > 0 ? { tools: [{ functionDeclarations: fnDecls }] } : {}),
-            maxOutputTokens: 4096,
-          });
-          response = r.response;
-          usedModel = r.usedModel;
-        }
-        activeModel = usedModel;
+        const baseConfig: Record<string, unknown> = {
+          systemInstruction,
+          maxOutputTokens: 4096,
+          thinkingConfig: { thinkingLevel: routing.thinkingEnum },
+        };
 
-        const candidate = response.candidates?.[0];
-        const groundingChunks = candidate?.groundingMetadata?.groundingChunks ?? [];
-        if (groundingChunks.length > 0) {
-          if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
-          for (const ch of groundingChunks) {
-            if (ch.web?.uri) {
-              rawCitations.push({
-                title: ch.web.title ?? '',
-                url: ch.web.uri,
-              });
+        let parts: Part[] = [];
+        let responseText = '';
+        let streamedAnyText = false;
+
+        if (onDelta) {
+          const candidates = Array.from(new Set([activeModel, ...FALLBACK_MODELS]));
+          let streamedOk = false;
+          let lastStreamErr: unknown;
+
+          for (let cIdx = 0; cIdx < candidates.length; cIdx += 1) {
+            const tryModel = candidates[cIdx];
+            const toolConfigs: Array<Array<Record<string, unknown>>> =
+              combinedTools.length > 0 && fnDecls.length > 0 && suite.googleSearchEnabled
+                ? [combinedTools, [{ functionDeclarations: fnDecls }]]
+                : [combinedTools];
+
+            for (const toolsForAttempt of toolConfigs) {
+              try {
+                const streamResp = await ai.models.generateContentStream({
+                  model: tryModel,
+                  contents,
+                  config: {
+                    ...baseConfig,
+                    ...(toolsForAttempt.length > 0 ? { tools: toolsForAttempt } : {}),
+                  } as never,
+                });
+
+                const collectedParts: Part[] = [];
+                let collectedText = '';
+                for await (const chunk of streamResp) {
+                  const cand = chunk.candidates?.[0];
+                  const groundingChunks = cand?.groundingMetadata?.groundingChunks ?? [];
+                  if (groundingChunks.length > 0) {
+                    if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
+                    for (const ch of groundingChunks) {
+                      if (ch.web?.uri) {
+                        rawCitations.push({
+                          title: ch.web.title ?? '',
+                          url: ch.web.uri,
+                        });
+                      }
+                    }
+                  }
+
+                  const chunkParts: Part[] = cand?.content?.parts ?? [];
+                  for (const p of chunkParts) {
+                    collectedParts.push(p);
+                    if (typeof p.text === 'string' && p.text && !p.thought) {
+                      collectedText += p.text;
+                      streamedAnyText = true;
+                      onDelta(p.text);
+                    }
+                  }
+                }
+
+                parts = collectedParts;
+                responseText = collectedText;
+                activeModel = tryModel;
+                streamedOk = true;
+                break;
+              } catch (sErr) {
+                lastStreamErr = sErr;
+                if (streamedAnyText) throw sErr;
+                if (isModelUnavailableError(sErr)) break;
+              }
+            }
+            if (streamedOk) break;
+          }
+
+          if (!streamedOk) {
+            throw new Error(extractApiErrorMessage(lastStreamErr));
+          }
+        } else {
+          let response: GenerateContentResponse;
+          let usedModel: string;
+          try {
+            const r = await generateWithFallback(ai, activeModel, contents, {
+              ...baseConfig,
+              ...(combinedTools.length > 0 ? { tools: combinedTools } : {}),
+            });
+            response = r.response;
+            usedModel = r.usedModel;
+          } catch {
+            // Si un modelo legacy rechaza combinar googleSearch + functionDeclarations en generateContent
+            const r = await generateWithFallback(ai, activeModel, contents, {
+              ...baseConfig,
+              ...(fnDecls.length > 0 ? { tools: [{ functionDeclarations: fnDecls }] } : {}),
+            });
+            response = r.response;
+            usedModel = r.usedModel;
+          }
+          activeModel = usedModel;
+
+          const candidate = response.candidates?.[0];
+          const groundingChunks = candidate?.groundingMetadata?.groundingChunks ?? [];
+          if (groundingChunks.length > 0) {
+            if (!toolsUsed.includes('google_search')) toolsUsed.push('google_search');
+            for (const ch of groundingChunks) {
+              if (ch.web?.uri) {
+                rawCitations.push({
+                  title: ch.web.title ?? '',
+                  url: ch.web.uri,
+                });
+              }
             }
           }
+
+          parts = candidate?.content?.parts ?? [];
+          responseText = response.text?.trim() || '';
         }
 
-        const parts: Part[] = candidate?.content?.parts ?? [];
         const functionCalls = parts.filter((p) => Boolean(p.functionCall));
 
         if (functionCalls.length > 0) {
@@ -1520,8 +1770,9 @@ async function runBotTurn(params: {
         }
 
         finalReply =
-          response.text?.trim() ||
+          responseText.trim() ||
           parts
+            .filter((p) => !p.thought)
             .map((p) => p.text ?? '')
             .join('')
             .trim();
@@ -1582,7 +1833,9 @@ async function runBotTurn(params: {
   }
 }
 
-const MAX_JSON_BODY_BYTES = 45 * 1024 * 1024;
+const MAX_JSON_BODY_BYTES = 50 * 1024 * 1024;
+const MAX_AUDIO_BODY_BYTES = 50 * 1024 * 1024;
+const REQUEST_TIMEOUT_MS = 120_000;
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
@@ -1591,12 +1844,29 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > MAX_JSON_BODY_BYTES) {
-      throw new HttpError(413, 'El mensaje con adjuntos es demasiado grande (máx. 3 archivos de 10 MB).');
+      throw new HttpError(413, 'El payload supera el límite de 50 MB.');
     }
     chunks.push(buf);
   }
   if (chunks.length === 0) return {};
   return JSON.parse(Buffer.concat(chunks).toString('utf-8')) as Record<string, unknown>;
+}
+
+async function readRawBody(
+  req: IncomingMessage,
+  maxBytes = MAX_AUDIO_BODY_BYTES
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new HttpError(413, 'El audio supera el límite máximo de 50 MB.');
+    }
+    chunks.push(buf);
+  }
+  return chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -2259,9 +2529,11 @@ export async function handleChatApiRequest(
     return true;
   }
 
-  // 2b-bis. POST /api/voice/transcribe (Transcripción real de audio con Gemini)
+  // 2b-bis. POST /api/voice/transcribe (Transcripción ultrarrápida de audio con gemini-4-hydrogen)
   if (urlObj.pathname === '/api/voice/transcribe' && req.method === 'POST') {
-    const body = await readJsonBody(req);
+    req.setTimeout(REQUEST_TIMEOUT_MS);
+    res.setTimeout(REQUEST_TIMEOUT_MS);
+
     const cfg = await getGeminiConfig(repoRoot, req);
     if (!cfg.apiKey) {
       sendJson(res, 400, {
@@ -2271,25 +2543,54 @@ export async function handleChatApiRequest(
       return true;
     }
 
-    const rawAudio = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
-    const b64 = rawAudio.includes(',') ? rawAudio.slice(rawAudio.indexOf(',') + 1) : rawAudio;
-    if (!b64) {
-      sendJson(res, 400, { ok: false, error: 'No se recibió audio para transcribir.' });
-      return true;
+    const contentType = getHeaderString(req, 'content-type').toLowerCase();
+    const isJsonPayload = contentType.includes('application/json');
+
+    let audioBytes: Buffer;
+    let rawMime = '';
+    let contextHint = '';
+    let durationSec = 0;
+
+    if (isJsonPayload) {
+      const body = await readJsonBody(req);
+      const rawAudio = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+      const b64 = rawAudio.includes(',') ? rawAudio.slice(rawAudio.indexOf(',') + 1) : rawAudio;
+      if (!b64) {
+        sendJson(res, 400, { ok: false, error: 'No se recibió audio para transcribir.' });
+        return true;
+      }
+      audioBytes = Buffer.from(b64, 'base64');
+      rawMime = typeof body.mimeType === 'string' ? body.mimeType.toLowerCase().trim() : '';
+      contextHint =
+        typeof body.contextHint === 'string' ? body.contextHint.trim().slice(0, 240) : '';
+      durationSec =
+        typeof body.durationSec === 'number' && Number.isFinite(body.durationSec)
+          ? Math.max(0, body.durationSec)
+          : 0;
+    } else {
+      audioBytes = await readRawBody(req, MAX_AUDIO_BODY_BYTES);
+      rawMime = (getHeaderString(req, 'x-voice-mime-type') || contentType).toLowerCase().trim();
+      const rawHintHeader = getHeaderString(req, 'x-voice-context-hint');
+      if (rawHintHeader) {
+        try {
+          contextHint = decodeURIComponent(rawHintHeader).trim().slice(0, 240);
+        } catch {
+          contextHint = rawHintHeader.trim().slice(0, 240);
+        }
+      }
+      const parsedDur = Number(getHeaderString(req, 'x-voice-duration-sec'));
+      durationSec = Number.isFinite(parsedDur) && parsedDur > 0 ? parsedDur : 0;
     }
 
-    const audioBytes = Buffer.from(b64, 'base64');
-    const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
     if (audioBytes.length < 120) {
-      sendJson(res, 200, { ok: true, text: '', modelUsed: cfg.model });
+      sendJson(res, 200, { ok: true, text: '', modelUsed: DEFAULT_MODEL });
       return true;
     }
-    if (audioBytes.length > MAX_AUDIO_BYTES) {
-      sendJson(res, 400, { ok: false, error: 'El audio supera el límite de 15 MB.' });
+    if (audioBytes.length > MAX_AUDIO_BODY_BYTES) {
+      sendJson(res, 413, { ok: false, error: 'El audio supera el límite de 50 MB.' });
       return true;
     }
 
-    const rawMime = typeof body.mimeType === 'string' ? body.mimeType.toLowerCase().trim() : '';
     const baseMime = rawMime.split(';')[0]?.trim() || 'audio/webm';
     const ALLOWED_AUDIO_MIMES: Record<string, string> = {
       'audio/webm': 'audio/webm',
@@ -2303,47 +2604,76 @@ export async function handleChatApiRequest(
       'audio/mp3': 'audio/mpeg',
     };
     const mimeType = ALLOWED_AUDIO_MIMES[baseMime] ?? 'audio/webm';
-    const contextHint =
-      typeof body.contextHint === 'string' ? body.contextHint.trim().slice(0, 240) : '';
 
-    const transcribePrompt = [
-      'Transcribí con máxima precisión el siguiente audio hablado por el usuario.',
-      'Reglas estrictas:',
-      '- Idioma principal: español argentino (rioplatense), respetando modismos, voseo, cifras, nombres propios y términos técnicos o en inglés tal como se digan.',
-      '- Si el usuario hace pausas para pensar o dice muletillas vacías ("eh", "mmm"), limpiá ligeramente las muletillas sin alterar el significado ni inventar palabras.',
-      '- Agregá puntuación natural (signos de pregunta, comas, puntos).',
-      '- Devolvé EXCLUSIVAMENTE el texto transcripto limpio, sin comillas, sin prefijos ("Transcripción:") y sin explicaciones.',
-      '- Si el audio es solo silencio, ruido de fondo o no contiene voz inteligible, devolvé una cadena vacía.',
-      contextHint ? `Contexto de conversación (nombres/temas posibles): ${contextHint}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const systemInstruction =
+      'Transcribí literalmente el audio en español con puntuación natural y sin agregar comentarios, saludos ni explicaciones. Devolvé únicamente el texto transcripto.';
+    const userPrompt = contextHint
+      ? `Transcribí este audio literalmente. Contexto breve: ${contextHint}`
+      : 'Transcribí este audio literalmente.';
+
+    const ai = new GoogleGenAI({ apiKey: cfg.apiKey });
+    const useFilesApi =
+      (durationSec > 90 && audioBytes.length > 3 * 1024 * 1024) ||
+      audioBytes.length > 8 * 1024 * 1024;
+    let uploadedFileName: string | null = null;
 
     try {
-      const ai = new GoogleGenAI({ apiKey: cfg.apiKey });
-      const { response, usedModel } = await generateWithFallback(
-        ai,
-        cfg.model || DEFAULT_MODEL,
-        [
-          {
-            role: 'user',
-            parts: [
-              { text: transcribePrompt },
-              {
-                inlineData: {
-                  mimeType,
-                  data: b64,
-                },
-              },
-            ],
-          },
-        ],
-        {
-          temperature: 0.1,
+      let audioPart: Part;
+      if (useFilesApi) {
+        const blob = new Blob([new Uint8Array(audioBytes)], { type: mimeType });
+        const uploaded = await ai.files.upload({
+          file: blob,
+          config: { mimeType },
+        });
+        uploadedFileName = uploaded.name ?? null;
+        if (!uploaded.uri) {
+          throw new Error('No se obtuvo URI al subir el audio a Gemini Files API.');
         }
-      );
+        audioPart = {
+          fileData: {
+            fileUri: uploaded.uri,
+            mimeType: uploaded.mimeType ?? mimeType,
+          },
+        };
+      } else {
+        audioPart = {
+          inlineData: {
+            mimeType,
+            data: audioBytes.toString('base64'),
+          },
+        };
+      }
 
-      let text = (response.text ?? '').trim();
+      const executeTranscribe = () =>
+        generateWithFallback(
+          ai,
+          DEFAULT_MODEL,
+          [
+            {
+              role: 'user',
+              parts: [{ text: userPrompt }, audioPart],
+            },
+          ],
+          {
+            systemInstruction,
+            temperature: 0.1,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          }
+        );
+
+      let result: { response: GenerateContentResponse; usedModel: string };
+      try {
+        result = await executeTranscribe();
+      } catch (firstErr) {
+        if (isTransientRetryableError(firstErr)) {
+          await sleep(1500);
+          result = await executeTranscribe();
+        } else {
+          throw firstErr;
+        }
+      }
+
+      let text = (result.response.text ?? '').trim();
       text = text
         .replace(/^["'«]+|["'»]+$/g, '')
         .replace(/^(?:transcripci[oó]n|texto)\s*:\s*/i, '')
@@ -2355,13 +2685,26 @@ export async function handleChatApiRequest(
       sendJson(res, 200, {
         ok: true,
         text,
-        modelUsed: usedModel,
+        modelUsed: result.usedModel,
+        transport: useFilesApi ? 'files_api' : 'inline',
       });
     } catch (err) {
-      sendJson(res, 502, {
+      const msg = extractApiErrorMessage(err);
+      const lower = msg.toLowerCase();
+      const status =
+        lower.includes('429') || lower.includes('quota')
+          ? 429
+          : lower.includes('503') || lower.includes('unavailable') || lower.includes('overloaded')
+            ? 503
+            : 502;
+      sendJson(res, status, {
         ok: false,
-        error: extractApiErrorMessage(err),
+        error: msg,
       });
+    } finally {
+      if (uploadedFileName) {
+        ai.files.delete({ name: uploadedFileName }).catch(() => undefined);
+      }
     }
     return true;
   }
@@ -2566,14 +2909,20 @@ export async function handleChatApiRequest(
     return true;
   }
 
-  // 4. POST /api/chat (1 a 1)
+  // 4. POST /api/chat (1 a 1 con soporte SSE streaming en vivo + fallback JSON)
   if (urlObj.pathname === '/api/chat' && req.method === 'POST') {
+    req.setTimeout(REQUEST_TIMEOUT_MS);
+    res.setTimeout(REQUEST_TIMEOUT_MS);
+
     const body = await readJsonBody(req);
     const botSlug = typeof body.botSlug === 'string' ? body.botSlug.trim() : '';
     const hasUploads = Array.isArray(body.uploads) && body.uploads.length > 0;
     const message =
       (typeof body.message === 'string' ? body.message.trim() : '') ||
       (hasUploads ? 'Analizá el archivo adjunto.' : '');
+    const wantsStream =
+      body.stream === true ||
+      getHeaderString(req, 'accept').toLowerCase().includes('text/event-stream');
 
     if (!/^[a-z0-9-_]+$/i.test(botSlug) || !message) {
       sendJson(res, 400, { error: 'botSlug y message son obligatorios.' });
@@ -2601,6 +2950,79 @@ export async function handleChatApiRequest(
       to: botSlug,
       text: message.length > 120 ? `${message.slice(0, 118)}…` : message,
     });
+
+    if (wantsStream) {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      const writeSse = (event: string, payload: unknown) => {
+        if (res.writableEnded || res.destroyed) return;
+        res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      try {
+        const result = await runBotTurn({
+          repoRoot,
+          botsDir,
+          botSlug,
+          userMessage: message,
+          history: existingHistory,
+          extraParts: prepared.parts,
+          currentTurnImages: prepared.imageInputs,
+          req,
+          onDelta: (text) => writeSse('delta', { text }),
+          onStatus: (label, progress) => writeSse('status', { label, progress }),
+        });
+
+        const userEntry: StoredChatMessage = {
+          id: `msg-${Date.now()}-u`,
+          role: 'user',
+          text: message,
+          ...(prepared.meta.length > 0 ? { uploads: prepared.meta } : {}),
+          timestamp: nowIso(),
+        };
+        const botEntry: StoredChatMessage = {
+          id: `msg-${Date.now()}-b`,
+          role: 'assistant',
+          botSlug,
+          botName: result.botName,
+          modelUsed: result.usedModel,
+          text: result.reply,
+          attachments: result.attachments,
+          toolsUsed: result.toolsUsed,
+          ...(result.citations.length > 0 ? { citations: result.citations } : {}),
+          ...(result.pendingAction ? { pendingAction: result.pendingAction } : {}),
+          ...(result.suggestedConnector ? { suggestedConnector: result.suggestedConnector } : {}),
+          timestamp: nowIso(),
+        };
+
+        await writeHistoryFile(historyPath, [...existingHistory, userEntry, botEntry]);
+
+        writeSse('done', {
+          reply: result.reply,
+          botName: result.botName,
+          modelUsed: result.usedModel,
+          attachments: result.attachments,
+          toolsUsed: result.toolsUsed,
+          citations: result.citations,
+          pendingAction: result.pendingAction,
+          suggestedConnector: result.suggestedConnector,
+          message: botEntry,
+          userMessage: userEntry,
+        });
+      } catch (err) {
+        writeSse('error', {
+          error: extractApiErrorMessage(err),
+        });
+      } finally {
+        if (!res.writableEnded) res.end();
+      }
+      return true;
+    }
 
     const result = await runBotTurn({
       repoRoot,
