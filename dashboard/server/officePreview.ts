@@ -35,7 +35,349 @@ function formatDateIso(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-function extractExcelCellValue(cell: ExcelJS.Cell): string | number {
+function colLettersToIndex(letters: string): number {
+  let n = 0;
+  const upper = letters.toUpperCase();
+  for (let i = 0; i < upper.length; i += 1) {
+    n = n * 26 + (upper.charCodeAt(i) - 64);
+  }
+  return n;
+}
+
+function parseCellCoords(rawAddr: string): { col: number; row: number; norm: string } | null {
+  const clean = rawAddr.replace(/\$/g, '').trim().toUpperCase();
+  const match = clean.match(/^([A-Z]+)(\d+)$/);
+  if (!match) return null;
+  const col = colLettersToIndex(match[1]);
+  const row = parseInt(match[2], 10);
+  if (!Number.isFinite(col) || !Number.isFinite(row) || col < 1 || row < 1) {
+    return null;
+  }
+  return { col, row, norm: `${match[1]}${row}` };
+}
+
+type FormulaToken =
+  | { type: 'num'; value: number }
+  | { type: 'cell'; value: string }
+  | { type: 'ident'; value: string }
+  | { type: 'op'; value: string };
+
+function tokenizeFormula(formula: string): FormulaToken[] | null {
+  const src = formula.trim().replace(/^=/, '');
+  if (!src) return null;
+  const tokens: FormulaToken[] = [];
+  let i = 0;
+
+  while (i < src.length) {
+    const ch = src[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if ('+-*/():,;'.includes(ch)) {
+      tokens.push({ type: 'op', value: ch });
+      i += 1;
+      continue;
+    }
+    if (/\d/.test(ch) || (ch === '.' && i + 1 < src.length && /\d/.test(src[i + 1]))) {
+      const rest = src.slice(i);
+      const m = rest.match(/^(\d+(?:\.\d+)?|\.\d+)(%?)/);
+      if (!m) return null;
+      let num = parseFloat(m[1]);
+      if (m[2] === '%') num /= 100;
+      if (!Number.isFinite(num)) return null;
+      tokens.push({ type: 'num', value: num });
+      i += m[0].length;
+      continue;
+    }
+    if (ch === '$' || /[A-Za-z_]/.test(ch)) {
+      const rest = src.slice(i);
+      const cellMatch = rest.match(/^\$?[A-Za-z]+\$?\d+(?![A-Za-z0-9_])/);
+      if (cellMatch && !rest.slice(cellMatch[0].length).trimStart().startsWith('(')) {
+        tokens.push({ type: 'cell', value: cellMatch[0] });
+        i += cellMatch[0].length;
+        continue;
+      }
+      const identMatch = rest.match(/^[A-Za-z_][A-Za-z0-9_]*/);
+      if (identMatch) {
+        tokens.push({ type: 'ident', value: identMatch[0].toUpperCase() });
+        i += identMatch[0].length;
+        continue;
+      }
+      return null;
+    }
+    return null;
+  }
+
+  return tokens;
+}
+
+function createWorksheetFormulaEvaluator(ws: ExcelJS.Worksheet): (cell: ExcelJS.Cell) => number | null {
+  const memo = new Map<string, number | null>();
+  const visiting = new Set<string>();
+
+  const getRawFormulaString = (cell: ExcelJS.Cell): string => {
+    const raw = cell.value;
+    if (raw && typeof raw === 'object') {
+      const rec = raw as unknown as Record<string, unknown>;
+      if (typeof cell.formula === 'string' && cell.formula.trim()) {
+        return cell.formula.trim();
+      }
+      if (typeof rec.formula === 'string' && rec.formula.trim()) {
+        return rec.formula.trim();
+      }
+    }
+    return '';
+  };
+
+  const evaluateCellObject = (cell: ExcelJS.Cell, normKey: string): number | null => {
+    if (memo.has(normKey)) return memo.get(normKey) ?? null;
+    if (visiting.has(normKey)) return null;
+
+    visiting.add(normKey);
+    let result: number | null = null;
+
+    try {
+      const raw = cell.value;
+      if (typeof raw === 'number') {
+        result = Number.isFinite(raw) ? raw : null;
+      } else if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (trimmed !== '') {
+          const parsed = Number(trimmed);
+          result = Number.isFinite(parsed) ? parsed : null;
+        }
+      } else if (raw && typeof raw === 'object') {
+        const rec = raw as unknown as Record<string, unknown>;
+        if ('formula' in rec || 'sharedFormula' in rec) {
+          const precomputed = cell.result ?? rec.result;
+          if (typeof precomputed === 'number' && Number.isFinite(precomputed)) {
+            result = precomputed;
+          } else {
+            const formulaStr = getRawFormulaString(cell);
+            result = formulaStr ? evaluateFormulaString(formulaStr) : null;
+          }
+        }
+      }
+    } finally {
+      visiting.delete(normKey);
+    }
+
+    memo.set(normKey, result);
+    return result;
+  };
+
+  const getCellNumericByAddress = (addr: string): number | null => {
+    const coords = parseCellCoords(addr);
+    if (!coords) return null;
+    const targetCell = ws.getCell(coords.row, coords.col);
+    return evaluateCellObject(targetCell, coords.norm);
+  };
+
+  const getRangeNumericValues = (startAddr: string, endAddr: string): number[] | null => {
+    const start = parseCellCoords(startAddr);
+    const end = parseCellCoords(endAddr);
+    if (!start || !end) return null;
+
+    const minCol = Math.min(start.col, end.col);
+    const maxCol = Math.max(start.col, end.col);
+    const minRow = Math.min(start.row, end.row);
+    const maxRow = Math.max(start.row, end.row);
+
+    if ((maxCol - minCol + 1) * (maxRow - minRow + 1) > 50000) {
+      return null;
+    }
+
+    const values: number[] = [];
+    for (let r = minRow; r <= maxRow; r += 1) {
+      const rowObj = ws.getRow(r);
+      for (let c = minCol; c <= maxCol; c += 1) {
+        const cell = rowObj.getCell(c);
+        const val = evaluateCellObject(cell, `R${r}C${c}`);
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          values.push(val);
+        }
+      }
+    }
+    return values;
+  };
+
+  const evaluateFormulaString = (formula: string): number | null => {
+    const tokens = tokenizeFormula(formula);
+    if (!tokens || tokens.length === 0) return null;
+
+    let pos = 0;
+    const peek = (): FormulaToken | undefined => tokens[pos];
+    const consume = (): FormulaToken | undefined => {
+      const tok = tokens[pos];
+      pos += 1;
+      return tok;
+    };
+
+    const parseExpr = (): number | null => {
+      let left = parseTerm();
+      if (left === null) return null;
+      while (true) {
+        const tok = peek();
+        if (tok?.type === 'op' && (tok.value === '+' || tok.value === '-')) {
+          consume();
+          const right = parseTerm();
+          if (right === null) return null;
+          left = tok.value === '+' ? left + right : left - right;
+        } else {
+          break;
+        }
+      }
+      return Number.isFinite(left) ? left : null;
+    };
+
+    const parseTerm = (): number | null => {
+      let left = parseUnary();
+      if (left === null) return null;
+      while (true) {
+        const tok = peek();
+        if (tok?.type === 'op' && (tok.value === '*' || tok.value === '/')) {
+          consume();
+          const right = parseUnary();
+          if (right === null) return null;
+          if (tok.value === '/') {
+            if (right === 0) return null;
+            left /= right;
+          } else {
+            left *= right;
+          }
+        } else {
+          break;
+        }
+      }
+      return Number.isFinite(left) ? left : null;
+    };
+
+    const parseUnary = (): number | null => {
+      const tok = peek();
+      if (tok?.type === 'op' && (tok.value === '+' || tok.value === '-')) {
+        consume();
+        const val = parseUnary();
+        if (val === null) return null;
+        return tok.value === '-' ? -val : val;
+      }
+      return parsePrimary();
+    };
+
+    const parseFunctionCall = (fnName: string): number | null => {
+      const openParen = consume();
+      if (openParen?.type !== 'op' || openParen.value !== '(') return null;
+
+      const argsValues: number[] = [];
+      const firstTok = peek();
+      if (!(firstTok?.type === 'op' && firstTok.value === ')')) {
+        while (true) {
+          const cur = peek();
+          const next = tokens[pos + 1];
+          const third = tokens[pos + 2];
+
+          if (
+            cur?.type === 'cell' &&
+            next?.type === 'op' &&
+            next.value === ':' &&
+            third?.type === 'cell'
+          ) {
+            consume();
+            consume();
+            consume();
+            const rangeVals = getRangeNumericValues(cur.value, third.value);
+            if (rangeVals === null) return null;
+            argsValues.push(...rangeVals);
+          } else {
+            const val = parseExpr();
+            if (val === null) return null;
+            argsValues.push(val);
+          }
+
+          const sep = peek();
+          if (sep?.type === 'op' && (sep.value === ',' || sep.value === ';')) {
+            consume();
+            continue;
+          }
+          break;
+        }
+      }
+
+      const closeParen = consume();
+      if (closeParen?.type !== 'op' || closeParen.value !== ')') return null;
+
+      switch (fnName) {
+        case 'SUM':
+        case 'SUMA':
+          return argsValues.reduce((acc, n) => acc + n, 0);
+        case 'AVERAGE':
+        case 'PROMEDIO':
+          return argsValues.length > 0
+            ? argsValues.reduce((acc, n) => acc + n, 0) / argsValues.length
+            : null;
+        case 'MIN':
+          return argsValues.length > 0 ? Math.min(...argsValues) : 0;
+        case 'MAX':
+          return argsValues.length > 0 ? Math.max(...argsValues) : 0;
+        default:
+          return null;
+      }
+    };
+
+    const parsePrimary = (): number | null => {
+      const tok = peek();
+      if (!tok) return null;
+
+      if (tok.type === 'num') {
+        consume();
+        return tok.value;
+      }
+
+      if (tok.type === 'op' && tok.value === '(') {
+        consume();
+        const inner = parseExpr();
+        const close = consume();
+        if (close?.type !== 'op' || close.value !== ')') return null;
+        return inner;
+      }
+
+      if (tok.type === 'ident') {
+        consume();
+        if (peek()?.type === 'op' && peek()?.value === '(') {
+          return parseFunctionCall(tok.value);
+        }
+        return null;
+      }
+
+      if (tok.type === 'cell') {
+        consume();
+        const val = getCellNumericByAddress(tok.value);
+        return val ?? 0;
+      }
+
+      return null;
+    };
+
+    const evaluated = parseExpr();
+    if (evaluated === null || pos !== tokens.length) return null;
+    return Number.isFinite(evaluated) ? evaluated : null;
+  };
+
+  return (cell: ExcelJS.Cell): number | null => {
+    const formulaStr = getRawFormulaString(cell);
+    if (!formulaStr) return null;
+    const addr = cell.address ? cell.address.replace(/\$/g, '').toUpperCase() : '';
+    if (addr && memo.has(addr)) return memo.get(addr) ?? null;
+    const res = evaluateFormulaString(formulaStr);
+    if (addr) memo.set(addr, res);
+    return res;
+  };
+}
+
+function extractExcelCellValue(
+  cell: ExcelJS.Cell,
+  evalFormula?: (cell: ExcelJS.Cell) => number | null
+): string | number {
   const raw = cell.value;
   if (raw === null || raw === undefined) return '';
   if (typeof raw === 'number') {
@@ -63,6 +405,11 @@ function extractExcelCellValue(cell: ExcelJS.Cell): string | number {
       if (res instanceof Date) return formatDateIso(res);
       if (res && typeof res === 'object' && 'error' in res) {
         return String((res as { error?: unknown }).error ?? '');
+      }
+
+      const computed = evalFormula?.(cell);
+      if (typeof computed === 'number' && Number.isFinite(computed)) {
+        return computed;
       }
 
       const cellText = typeof cell.text === 'string' ? cell.text.trim() : '';
@@ -118,6 +465,7 @@ export async function parseExcelPreview(filePath: string): Promise<ExcelPreviewR
   const sheets: ExcelPreviewSheet[] = [];
 
   for (const ws of wb.worksheets) {
+    const evalFormula = createWorksheetFormulaEvaluator(ws);
     const colCount = Math.min(MAX_COLS, Math.max(ws.columnCount, ws.actualColumnCount));
     const rowLimit = Math.min(MAX_ROWS, ws.rowCount);
     const rawRows: Array<Array<string | number>> = [];
@@ -129,7 +477,7 @@ export async function parseExcelPreview(filePath: string): Promise<ExcelPreviewR
       let hasContent = false;
 
       for (let c = 1; c <= effectiveCols; c += 1) {
-        const val = extractExcelCellValue(row.getCell(c));
+        const val = extractExcelCellValue(row.getCell(c), evalFormula);
         if (val !== '') hasContent = true;
         cells.push(val);
       }

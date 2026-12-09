@@ -4089,16 +4089,16 @@ body,
 
 .kubo-header-grid {
   width: 100%;
-  max-width: 1280px;
   margin: 0 auto;
   padding: 10px 24px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 20px;
 }
 
 .kubo-header-left {
+  grid-column: 1;
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -4120,6 +4120,8 @@ body,
 }
 
 .kubo-header-center {
+  grid-column: 2;
+  justify-self: center;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -4165,20 +4167,21 @@ body,
 }
 
 .kubo-header-right {
+  grid-column: 3;
+  justify-self: end;
   position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  justify-self: end;
   flex-wrap: nowrap;
-  gap: 12px;
+  gap: 8px;
 }
 
 .kubo-header-group {
   display: inline-flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 10px;
+  gap: 6px;
 }
 
 .kubo-header-divider {
@@ -4195,14 +4198,14 @@ body,
 
 .kubo-compact-btn {
   height: 36px;
-  padding: 0 12px;
+  padding: 0 10px;
   border-radius: 10px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   flex-shrink: 0;
-  gap: 6px;
+  gap: 5px;
 }
 
 .kubo-sticker-icon-btn {
@@ -6459,8 +6462,8 @@ body,
 }
 
 .fb-chat-protagonist.is-companion-floating .kubo-header-grid {
-  padding-top: 10px;
-  padding-bottom: 10px;
+  padding: 10px 24px;
+  min-height: 56px;
 }
 
 .fb-chat-protagonist.is-companion-floating .kubo-messages-viewport {
@@ -11975,41 +11978,41 @@ body,
 }
 
 /* ============================================================================
-   CABECERA ESPACIADA (NO COLISIÓN CON SIDEBAR ABIERTA / VIEWPORTS MEDIOS)
+   CABECERA RESPONSIVA EN PANTALLAS MEDIANAS / ANGOSTAS
    ============================================================================ */
 
-.fb-chat-protagonist.is-sidebar-open .kubo-header-grid {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 10px 24px;
-}
-
-.fb-chat-protagonist.is-sidebar-open .kubo-header-left {
-  display: none;
-}
-
-.fb-chat-protagonist.is-sidebar-open .kubo-header-center {
-  align-items: center;
-  flex-shrink: 0;
-}
-
-@media (max-width: 1320px) {
-  .kubo-header-grid {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 10px 24px;
-  }
-
-  .kubo-header-left {
+@media (max-width: 1360px) {
+  .fb-chat-protagonist.is-sidebar-open .kubo-compact-btn > span:not(.kubo-btn-count):not(.kubo-history-count):not(.kubo-sticker-badge) {
     display: none;
   }
 
-  .kubo-header-center {
-    flex-shrink: 0;
+  .fb-chat-protagonist.is-sidebar-open .kubo-compact-btn {
+    padding: 0 9px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .kubo-compact-btn > span:not(.kubo-btn-count):not(.kubo-history-count):not(.kubo-sticker-badge) {
+    display: none;
+  }
+
+  .kubo-compact-btn {
+    padding: 0 9px;
+  }
+}
+
+@media (max-width: 820px) {
+  .kubo-header-grid {
+    gap: 10px;
+    padding: 10px 14px;
+  }
+
+  .kubo-header-right {
+    gap: 6px;
+  }
+
+  .kubo-header-group {
+    gap: 5px;
   }
 }
 
@@ -12154,6 +12157,16 @@ body,
 
 .kubo-xlsx-table-wrap {
   max-height: min(60vh, 540px);
+}
+
+.kubo-xlsx-table-wrap .kubo-csv-table th.pr-4,
+.kubo-xlsx-table-wrap .kubo-csv-table td.pr-4 {
+  padding-right: 16px;
+}
+
+.kubo-xlsx-table-wrap .kubo-csv-table th:last-child,
+.kubo-xlsx-table-wrap .kubo-csv-table td:last-child {
+  padding-right: 20px;
 }
 
 .kubo-csv-table tbody td.is-numeric {

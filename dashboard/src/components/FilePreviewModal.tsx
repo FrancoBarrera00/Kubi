@@ -539,7 +539,7 @@ export function FilePreviewModal({
                         <tr>
                           <th className="kubo-csv-row-num">#</th>
                           {Array.from({ length: activeXlsxSheet.colCount }).map((_, cIdx) => (
-                            <th key={cIdx}>
+                            <th key={cIdx} className="pr-4">
                               {activeXlsxSheet.headers[cIdx] ?? `Col ${cIdx + 1}`}
                             </th>
                           ))}
@@ -556,7 +556,7 @@ export function FilePreviewModal({
                               return (
                                 <td
                                   key={cIdx}
-                                  className={isNum ? 'is-numeric' : undefined}
+                                  className={isNum ? 'is-numeric pr-4' : 'pr-4'}
                                   title={text}
                                 >
                                   {text}
