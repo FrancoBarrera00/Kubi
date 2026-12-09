@@ -142,7 +142,7 @@ export function CreateTeamModal({ bots, initial, onCreated, onClose }: CreateTea
                     <BotAvatar bot={bot} size={34} />
                     <span className="team-bot-pick-meta">
                       <strong>{bot.name}</strong>
-                      <span>{shortRole(bot.role)}</span>
+                      <span>{bot.shortRole || shortRole(bot.role)}</span>
                     </span>
                     <span className={`team-pick-check ${isSelected ? 'checked' : ''}`}>
                       {isSelected ? <Check size={12} strokeWidth={2.8} /> : null}

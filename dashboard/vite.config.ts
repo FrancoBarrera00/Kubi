@@ -15,7 +15,11 @@ import {
   removeBotFromTeams,
 } from './server/chatApi';
 import { normalizeBotToolPermissions } from './server/toolRegistry';
-import { inspectExcelSummary } from './server/officeGenerators';
+import {
+  parseExcelPreview,
+  parsePowerPointPreview,
+  parseWordPreview,
+} from './server/officePreview';
 
 const PALETTE = [
   '#38BDF8',
@@ -253,6 +257,7 @@ function deriveShortRole(rawRole: string): string {
       .split('\n')
       .map((l) => l.replace(/^#+\s*/, '').replace(/^[-*•]\s*/, '').replace(/\*\*/g, '').trim())
       .find((l) => l.length > 0) ?? '';
+  if (!firstLine) return 'Especialista personal';
   const stripped = firstLine
     .replace(/^(?:Sos|Soy|Eres)\s+[^,.—–:\-]{1,42}[,.—–:\-]\s*/i, '')
     .replace(/^(?:Sos|Soy|Eres)\s+(?:un|una)?\s*/i, '')
@@ -263,12 +268,12 @@ function deriveShortRole(rawRole: string): string {
     .replace(/^tu\s+(?:rol|misión|objetivo)\s+es\s*/i, '')
     .replace(/^[:;\-—–,\s]+/, '')
     .trim();
-  if (!stripped) return 'Especialista personal';
-  const clause = stripped.split(/[.·•;:|]/)[0]?.trim() || stripped;
+  const base = stripped || firstLine;
+  const clause = base.split(/[.·•;:|,]/)[0]?.trim() || base;
   const words = clause.split(/\s+/).filter(Boolean).slice(0, 5);
   const joined = words.join(' ').replace(/[,.;:]+$/, '');
-  const capitalized = joined.charAt(0).toUpperCase() + joined.slice(1);
-  return capitalized.length <= 42 ? capitalized : `${capitalized.slice(0, 40).trimEnd()}…`;
+  const capitalized = joined ? joined.charAt(0).toUpperCase() + joined.slice(1) : 'Especialista personal';
+  return capitalized.length <= 38 ? capitalized : `${capitalized.slice(0, 36).trimEnd()}…`;
 }
 
 function formatRoleSectionBody(name: string, role: string, isGeneratedFormat: boolean): string {
@@ -392,10 +397,15 @@ function parseAgentsMd(markdown: string, slug: string) {
   const titleMatch = markdown.match(/^#\s+(?:Bot:\s*)?(.+)$/m);
   const name = titleMatch ? titleMatch[1].trim() : titleFromSlug(slug);
 
-  const roleSection = markdown.match(/##\s+Rol[^\n]*\n+([^\n#]+)/i);
-  const role = roleSection
-    ? roleSection[1].replace(/\*\*/g, '').trim()
-    : 'Bot autónomo especializado';
+  const roleBlockMatch = markdown.match(/##\s+Rol[^\n]*\r?\n+([\s\S]*?)(?=\r?\n##\s+|$)/i);
+  const firstRoleLine = roleBlockMatch
+    ? roleBlockMatch[1]
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map((line) => line.replace(/^#+\s*/, '').replace(/\*\*/g, '').trim())
+        .find((line) => line.length > 0) ?? ''
+    : '';
+  const role = firstRoleLine || 'Bot autónomo especializado';
 
   const skillMatches = [
     ...markdown.matchAll(/\.agents\/skills\/([a-z0-9-_]+)\/SKILL\.md/gi),
@@ -1010,7 +1020,7 @@ function botsLiveApiPlugin(): Plugin {
         } catch {
           rawStatus = { state: 'idle', currentTask: 'En espera de instrucciones', progress: 0 };
         }
-        if (explicitShortRole || nextMd !== agentsMd) {
+        if (resolvedShortRole) {
           rawStatus.shortRole = resolvedShortRole;
         }
         const rawColor = typeof body.color === 'string' ? body.color.trim() : '';
@@ -1107,57 +1117,43 @@ function botsLiveApiPlugin(): Plugin {
           return;
         }
         const ext = path.extname(target).toLowerCase();
-        let content = '';
+        const fileName = path.basename(target);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+
         if (ext === '.xlsx') {
-          try {
-            content = await inspectExcelSummary(target);
-          } catch {
-            const balancePath = path.join(path.dirname(target), 'ultimo_balance.json');
-            try {
-              const bal = JSON.parse(await fs.readFile(balancePath, 'utf-8')) as Record<
-                string,
-                unknown
-              >;
-              content = [
-                `Planilla Excel: ${path.basename(target)}`,
-                `Mes: ${String(bal.mes ?? '-')}`,
-                `-----------------------------------------`,
-                `Sueldo Neto:          ${formatArs(bal.sueldo)}`,
-                `Gastos Fijos:         ${formatArs(bal.gastos_fijos)}`,
-                `Gastos Variables:     ${formatArs(bal.gastos_variables)}`,
-                `Total Gastos:         ${formatArs(bal.gastos_totales)}`,
-                `Sobrante Invertible:  ${formatArs(bal.sobrante_mensual)} (${String(
-                  bal.porcentaje_ahorro ?? 0
-                )}% de ahorro)`,
-                ``,
-                `Ubicación: ${relPath}`,
-              ].join('\n');
-            } catch {
-              content = `Archivo Excel listo en: ${relPath}\nUsá "Descargar" para abrirlo en Microsoft Excel o Google Sheets.`;
-            }
-          }
-        } else if (ext === '.docx' || ext === '.pptx' || ext === '.pdf') {
+          const parsed = await parseExcelPreview(target);
+          res.end(JSON.stringify({ fileName, relativePath: relPath, ...parsed }));
+          return;
+        }
+
+        if (ext === '.docx') {
+          const parsed = await parseWordPreview(target);
+          res.end(JSON.stringify({ fileName, relativePath: relPath, ...parsed }));
+          return;
+        }
+
+        if (ext === '.pptx') {
+          const parsed = await parsePowerPointPreview(target);
+          res.end(JSON.stringify({ fileName, relativePath: relPath, ...parsed }));
+          return;
+        }
+
+        let content = '';
+        if (ext === '.pdf') {
           const stat = await fs.stat(target);
           const sizeKb = Math.max(1, Math.round(stat.size / 1024));
-          const labelByExt: Record<string, string> = {
-            '.docx': 'Documento Word (.docx) — Microsoft Word / Google Docs',
-            '.pptx': 'Presentación PowerPoint (.pptx) — PowerPoint / Google Slides',
-            '.pdf': 'Documento PDF (.pdf) — Listo para leer o imprimir',
-          };
           content = [
-            `${labelByExt[ext]}`,
-            `Archivo: ${path.basename(target)}`,
+            'Documento PDF (.pdf) — Listo para leer o imprimir',
+            `Archivo: ${fileName}`,
             `Tamaño: ${sizeKb} KB`,
             `Ubicación: ${relPath}`,
-            '',
-            'Formato binario listo para abrir en su aplicación correspondiente. Hacé clic en "Descargar" o "Abrir carpeta".',
           ].join('\n');
         } else {
           content = await fs.readFile(target, 'utf-8');
         }
-        res.statusCode = 200;
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.end(JSON.stringify({ fileName: path.basename(target), relativePath: relPath, content }));
+        res.end(JSON.stringify({ fileName, relativePath: relPath, content }));
         return;
       }
 

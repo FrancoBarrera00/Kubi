@@ -4,7 +4,6 @@ import {
   Brain,
   Download,
   Eye,
-  EyeOff,
   FileSpreadsheet,
   FileText,
   FileCode2,
@@ -233,9 +232,6 @@ export function WorkspaceDrawer({
   }, [activeTeam, allBots]);
 
   const [teamMemorySlug, setTeamMemorySlug] = useState<string>('');
-  const [expandedFilePath, setExpandedFilePath] = useState<string | null>(null);
-  const [previewCache, setPreviewCache] = useState<Record<string, string>>({});
-  const [loadingPreviewPath, setLoadingPreviewPath] = useState<string | null>(null);
 
   const [memoryDraft, setMemoryDraft] = useState('');
   const [memoryDirty, setMemoryDirty] = useState(false);
@@ -302,45 +298,14 @@ export function WorkspaceDrawer({
 
   if (!openTab) return null;
 
-  const handleTogglePreview = async (file: MergedBotFile) => {
-    if (onPreviewFile && isPreviewableFile(file.fileName)) {
-      onPreviewFile({
-        fileName: file.fileName,
-        relativePath: file.relativePath,
-        downloadUrl: file.downloadUrl,
-        summary: file.summary,
-      });
-      return;
-    }
-    if (expandedFilePath === file.relativePath) {
-      setExpandedFilePath(null);
-      return;
-    }
-    setExpandedFilePath(file.relativePath);
-    if (previewCache[file.relativePath]) return;
-
-    setLoadingPreviewPath(file.relativePath);
-    try {
-      const res = await fetch(
-        `/api/file-preview?path=${encodeURIComponent(file.relativePath)}`
-      );
-      if (!res.ok) throw new Error('Error leyendo vista previa');
-      const data = (await res.json()) as { content?: string };
-      setPreviewCache((prev) => ({
-        ...prev,
-        [file.relativePath]:
-          data.content || file.summary || `Archivo listo en ${file.relativePath}`,
-      }));
-    } catch {
-      setPreviewCache((prev) => ({
-        ...prev,
-        [file.relativePath]:
-          file.summary ??
-          `Archivo disponible en ${file.relativePath}. Usá "Descargar" o "Abrir carpeta".`,
-      }));
-    } finally {
-      setLoadingPreviewPath(null);
-    }
+  const handleOpenPreview = (file: MergedBotFile) => {
+    if (!onPreviewFile) return;
+    onPreviewFile({
+      fileName: file.fileName,
+      relativePath: file.relativePath,
+      downloadUrl: file.downloadUrl,
+      summary: file.summary,
+    });
   };
 
   const handleSaveMemory = async () => {
@@ -476,9 +441,7 @@ export function WorkspaceDrawer({
               <div className="ws-files-list">
                 {files.map((file) => {
                   const fmt = getFileFormatMeta(file.fileName);
-                  const isExpanded = expandedFilePath === file.relativePath;
-                  const previewText = previewCache[file.relativePath];
-                  const isLoading = loadingPreviewPath === file.relativePath;
+                  const canPreview = Boolean(onPreviewFile && isPreviewableFile(file.fileName));
 
                   return (
                     <article key={file.relativePath} className="ws-file-card">
@@ -507,22 +470,17 @@ export function WorkspaceDrawer({
                         </div>
 
                         <div className="ws-file-actions">
-                          <button
-                            type="button"
-                            className={`mini-btn ${isExpanded ? 'active-mini' : ''}`}
-                            onClick={() => void handleTogglePreview(file)}
-                            title={
-                              fmt.isBinaryOffice
-                                ? isExpanded
-                                  ? 'Ocultar resumen del archivo'
-                                  : 'Ver resumen del archivo'
-                                : isExpanded
-                                  ? 'Ocultar vista previa'
-                                  : 'Vista previa rápida'
-                            }
-                          >
-                            {isExpanded ? <EyeOff size={13} /> : <Eye size={13} />}
-                          </button>
+                          {canPreview && (
+                            <button
+                              type="button"
+                              className="mini-btn"
+                              onClick={() => handleOpenPreview(file)}
+                              title="Vista previa"
+                              aria-label={`Vista previa de ${file.fileName}`}
+                            >
+                              <Eye size={13} />
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="attach-btn primary"
@@ -550,19 +508,6 @@ export function WorkspaceDrawer({
                           </button>
                         </div>
                       </div>
-
-                      {isExpanded && (
-                        <div className="ws-inline-preview">
-                          {isLoading ? (
-                            <div className="ws-preview-loading">
-                              <Loader2 size={13} className="spin" />
-                              <span>Cargando resumen...</span>
-                            </div>
-                          ) : (
-                            <pre>{previewText}</pre>
-                          )}
-                        </div>
-                      )}
                     </article>
                   );
                 })}

@@ -304,13 +304,22 @@ function getEmptyGreeting(
       ? 'Pasame los números del mes y coordinamos tablero e inversión.'
       : 'Contanos qué querés resolver y lo coordinamos en equipo.';
   }
-  if (bot?.slug && EMPTY_GREETING_BY_SLUG[bot.slug]) {
+  const defaultRoleForSlug = bot?.slug ? CONCISE_ROLE_BY_SLUG[bot.slug] : undefined;
+  const explicitShortRole = bot?.shortRole?.trim();
+  const hasCustomRole =
+    Boolean(explicitShortRole) &&
+    (!defaultRoleForSlug ||
+      explicitShortRole!.toLowerCase() !== defaultRoleForSlug.toLowerCase());
+  if (bot?.slug && !hasCustomRole && EMPTY_GREETING_BY_SLUG[bot.slug]) {
     return EMPTY_GREETING_BY_SLUG[bot.slug];
   }
   const cleanRole = roleShort.trim();
-  if (cleanRole && cleanRole.toLowerCase() !== 'especialista') {
-    const naturalRole = cleanRole.charAt(0).toLowerCase() + cleanRole.slice(1);
-    return `¿Con qué arrancamos hoy sobre ${naturalRole}?`;
+  if (
+    cleanRole &&
+    cleanRole.toLowerCase() !== 'especialista' &&
+    cleanRole.toLowerCase() !== 'especialista personal'
+  ) {
+    return `¿Con qué arrancamos hoy sobre ${cleanRole}?`;
   }
   return '¿Con qué arrancamos hoy?';
 }
@@ -322,7 +331,8 @@ const TRAILING_STOPWORDS = new Set([
 
 function cleanRoleSummary(
   role: string,
-  slug?: string
+  slug?: string,
+  explicitShortRole?: string
 ): {
   full: string;
   short: string;
@@ -350,6 +360,15 @@ function cleanRoleSummary(
   const full = clean
     ? clean.charAt(0).toUpperCase() + clean.slice(1)
     : 'Especialista';
+
+  const trimmedShortRole = explicitShortRole?.trim();
+  if (trimmedShortRole) {
+    return {
+      full: clean ? full : trimmedShortRole,
+      short: trimmedShortRole,
+      hasMore: Boolean(clean) && full.toLowerCase() !== trimmedShortRole.toLowerCase(),
+    };
+  }
 
   const mapped = slug ? CONCISE_ROLE_BY_SLUG[slug] : undefined;
   if (mapped) {
@@ -711,6 +730,7 @@ export function ChatPanel({
   readyFiles = [],
   filesCount = 0,
   activeDrawerTab = null,
+  sidebarOpen = false,
   theme = 'dark',
   apiKeyConfigured,
   currentModel,
@@ -1452,7 +1472,7 @@ export function ChatPanel({
     const q = normalizeSearchText(mentionState.query);
     if (!q) return teamMembers;
     return teamMembers.filter((m) => {
-      const roleShort = cleanRoleSummary(m.role, m.slug).short;
+      const roleShort = cleanRoleSummary(m.role, m.slug, m.shortRole).short;
       return (
         normalizeSearchText(m.name).includes(q) ||
         normalizeSearchText(m.slug).includes(q) ||
@@ -2256,12 +2276,14 @@ export function ChatPanel({
               short: `${teamMembers.length} bots colaborando`,
               hasMore: false,
             }
-      : cleanRoleSummary(bot?.role ?? '', bot?.slug);
+      : cleanRoleSummary(bot?.role ?? '', bot?.slug, bot?.shortRole);
 
   return (
     <div
       ref={chatRootRef}
-      className={`fb-chat-protagonist ${allCompanionsFloating ? 'is-companion-floating' : ''}`}
+      className={`fb-chat-protagonist ${allCompanionsFloating ? 'is-companion-floating' : ''} ${
+        sidebarOpen ? 'is-sidebar-open' : ''
+      }`}
       style={themeStyle}
       onDragEnter={(e) => {
         if (!Array.from(e.dataTransfer.types).includes('Files')) return;
@@ -2526,227 +2548,236 @@ export function ChatPanel({
             </div>
           </div>
 
-          {/* Derecha: Stickers, Archivos, Memoria y Borrar conversación con confirmación */}
+          {/* Derecha: 2 bloques separados por divisor sutil (Espacio del Kubi | Conversación) */}
           <div className="fb-chat-header-actions kubo-header-right">
-            <div className="kubo-sticker-wrap" ref={stickerWrapRef}>
-              <button
-                type="button"
-                className={`fb-header-btn kubo-compact-btn ${
-                  stickerPickerOpen ? 'active' : ''
-                }`}
-                onClick={() => {
-                  setConfirmClearOpen(false);
-                  setStickerPickerOpen((prev) => !prev);
-                }}
-                title="Stickers vinilo y Post-its en los costados del chat"
-                aria-expanded={stickerPickerOpen}
-              >
-                {decorHidden && totalDecorCount > 0 ? (
-                  <EyeOff size={13} />
-                ) : (
-                  <Sticker size={13} />
-                )}
-                <span>Stickers</span>
-                {totalDecorCount > 0 && (
-                  <span className={`kubo-btn-count ${decorHidden ? 'is-dimmed' : ''}`}>
-                    {totalDecorCount}
-                  </span>
-                )}
-              </button>
+            <div className="kubo-header-group" aria-label="Espacio del Kubi">
+              <div className="kubo-sticker-wrap" ref={stickerWrapRef}>
+                <button
+                  type="button"
+                  className={`fb-header-btn kubo-compact-btn kubo-sticker-icon-btn ${
+                    stickerPickerOpen ? 'active' : ''
+                  }`}
+                  onClick={() => {
+                    setConfirmClearOpen(false);
+                    setStickerPickerOpen((prev) => !prev);
+                  }}
+                  title="Stickers"
+                  aria-label="Stickers"
+                  aria-expanded={stickerPickerOpen}
+                >
+                  {decorHidden && totalDecorCount > 0 ? (
+                    <EyeOff size={15} />
+                  ) : (
+                    <Sticker size={15} />
+                  )}
+                  {totalDecorCount > 0 && (
+                    <span
+                      className={`kubo-sticker-badge ${decorHidden ? 'is-dimmed' : ''}`}
+                      aria-hidden="true"
+                    >
+                      {totalDecorCount}
+                    </span>
+                  )}
+                </button>
 
-              {stickerPickerOpen && (
-                <StickerPickerPopover
-                  onPick={handleAddSticker}
-                  onUploadCustom={handleUploadCustomSticker}
-                  onAddPostIt={handleAddPostIt}
-                  placedCount={totalDecorCount}
-                  decorHidden={decorHidden}
-                  onToggleDecorHidden={handleToggleDecorHidden}
-                  onClearAll={handleClearAllDecor}
-                />
+                {stickerPickerOpen && (
+                  <StickerPickerPopover
+                    onPick={handleAddSticker}
+                    onUploadCustom={handleUploadCustomSticker}
+                    onAddPostIt={handleAddPostIt}
+                    placedCount={totalDecorCount}
+                    decorHidden={decorHidden}
+                    onToggleDecorHidden={handleToggleDecorHidden}
+                    onClearAll={handleClearAllDecor}
+                  />
+                )}
+              </div>
+
+              {onOpenFiles && (
+                <button
+                  type="button"
+                  className={`fb-header-btn kubo-compact-btn ${
+                    activeDrawerTab === 'files' ? 'active' : ''
+                  }`}
+                  onClick={onOpenFiles}
+                  title="Ver y descargar archivos generados"
+                >
+                  <FolderOpen size={14} />
+                  <span>Archivos</span>
+                  {filesCount > 0 && <span className="kubo-btn-count">{filesCount}</span>}
+                </button>
+              )}
+
+              {onOpenMemory && (
+                <button
+                  type="button"
+                  className={`fb-header-btn kubo-compact-btn ${
+                    activeDrawerTab === 'memory' ? 'active' : ''
+                  }`}
+                  onClick={onOpenMemory}
+                  title="Inspeccionar o editar memoria.md"
+                >
+                  <Brain size={14} />
+                  <span>Memoria</span>
+                </button>
               )}
             </div>
 
-            {onOpenFiles && (
+            <span className="kubo-header-divider" aria-hidden="true" />
+
+            <div className="kubo-header-group" aria-label="Conversación">
               <button
                 type="button"
-                className={`fb-header-btn kubo-compact-btn ${
-                  activeDrawerTab === 'files' ? 'active' : ''
-                }`}
-                onClick={onOpenFiles}
-                title="Ver y descargar archivos generados"
+                className="fb-header-btn kubo-compact-btn kubo-new-chat-btn"
+                onClick={() => void handleNewThread()}
+                disabled={messages.length === 0 || sending || clearing}
+                title="Archiva la charla actual en el historial y abre un hilo nuevo"
+                aria-label="Nueva charla"
               >
-                <FolderOpen size={13} />
-                <span>Archivos</span>
-                {filesCount > 0 && <span className="kubo-btn-count">{filesCount}</span>}
-              </button>
-            )}
-
-            {onOpenMemory && (
-              <button
-                type="button"
-                className={`fb-header-btn kubo-compact-btn ${
-                  activeDrawerTab === 'memory' ? 'active' : ''
-                }`}
-                onClick={onOpenMemory}
-                title="Inspeccionar o editar memoria.md"
-              >
-                <Brain size={13} />
-                <span>Memoria</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="fb-header-btn kubo-compact-btn kubo-new-chat-btn"
-              onClick={() => void handleNewThread()}
-              disabled={messages.length === 0 || sending || clearing}
-              title="Archiva la charla actual en el historial y abre un hilo nuevo"
-              aria-label="Nueva charla"
-            >
-              <MessageSquarePlus size={13} />
-              <span>Nueva charla</span>
-            </button>
-
-            <div className="kubo-history-wrap" ref={historyWrapRef}>
-              <button
-                type="button"
-                className={`fb-header-btn kubo-compact-btn ${historyOpen ? 'active' : ''}`}
-                onClick={() => {
-                  setHistoryOpen((prev) => !prev);
-                  setConfirmDeleteThreadId(null);
-                  setConfirmClearOpen(false);
-                }}
-                disabled={sending}
-                title="Ver historial de charlas guardadas"
-                aria-label="Historial de charlas"
-                aria-expanded={historyOpen}
-              >
-                <History size={13} />
-                <span>Historial</span>
-                {savedThreads.length > 0 && (
-                  <span className="kubo-history-count">{savedThreads.length}</span>
-                )}
+                <MessageSquarePlus size={14} />
+                <span>Nueva charla</span>
               </button>
 
-              {historyOpen && (
-                <div
-                  className="kubo-history-popover"
-                  role="dialog"
-                  aria-label="Historial de charlas guardadas"
+              <div className="kubo-history-wrap" ref={historyWrapRef}>
+                <button
+                  type="button"
+                  className={`fb-header-btn kubo-compact-btn ${historyOpen ? 'active' : ''}`}
+                  onClick={() => {
+                    setHistoryOpen((prev) => !prev);
+                    setConfirmDeleteThreadId(null);
+                    setConfirmClearOpen(false);
+                  }}
+                  disabled={sending}
+                  title="Ver historial de charlas guardadas"
+                  aria-label="Historial de charlas"
+                  aria-expanded={historyOpen}
                 >
-                  <div className="kubo-history-popover-head">
-                    <strong>Historial de charlas</strong>
-                    <span>
-                      {savedThreads.length}{' '}
-                      {savedThreads.length === 1 ? 'guardada' : 'guardadas'}
-                    </span>
-                  </div>
+                  <History size={14} />
+                  <span>Historial</span>
+                  {savedThreads.length > 0 && (
+                    <span className="kubo-history-count">{savedThreads.length}</span>
+                  )}
+                </button>
 
-                  {savedThreads.length === 0 ? (
-                    <p className="kubo-history-empty">
-                      Todavía no hay hilos archivados. Al tocar <strong>Nueva charla</strong>, tu conversación actual se guarda acá.
-                    </p>
-                  ) : (
-                    <div className="kubo-history-list">
-                      {savedThreads.map((thr) => {
-                        const isConfirming = confirmDeleteThreadId === thr.id;
-                        const isBusy = busyThreadId === thr.id;
-                        return (
-                          <div key={thr.id} className="kubo-history-item">
-                            <button
-                              type="button"
-                              className="kubo-history-item-main"
-                              onClick={() => void handleLoadThread(thr.id)}
-                              disabled={Boolean(busyThreadId)}
-                              title="Retomar esta charla"
-                            >
-                              <span className="kubo-history-item-title">{thr.title}</span>
-                              <span className="kubo-history-item-meta">
-                                {thr.messageCount} msgs ·{' '}
-                                {new Date(thr.updatedAt).toLocaleDateString('es-AR', {
-                                  day: '2-digit',
-                                  month: 'short',
-                                })}
-                              </span>
-                            </button>
+                {historyOpen && (
+                  <div
+                    className="kubo-history-popover"
+                    role="dialog"
+                    aria-label="Historial de charlas guardadas"
+                  >
+                    <div className="kubo-history-popover-head">
+                      <strong>Historial de charlas</strong>
+                      <span>
+                        {savedThreads.length}{' '}
+                        {savedThreads.length === 1 ? 'guardada' : 'guardadas'}
+                      </span>
+                    </div>
 
-                            {isConfirming ? (
-                              <div className="kubo-history-confirm-inline">
-                                <button
-                                  type="button"
-                                  className="kubo-clear-confirm-btn"
-                                  onClick={() => void handleDeleteThread(thr.id)}
-                                  disabled={isBusy}
-                                >
-                                  {isBusy ? '...' : 'Borrar'}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="kubo-clear-cancel-btn"
-                                  onClick={() => setConfirmDeleteThreadId(null)}
-                                  disabled={isBusy}
-                                >
-                                  No
-                                </button>
-                              </div>
-                            ) : (
+                    {savedThreads.length === 0 ? (
+                      <p className="kubo-history-empty">
+                        Todavía no hay hilos archivados. Al tocar <strong>Nueva charla</strong>, tu conversación actual se guarda acá.
+                      </p>
+                    ) : (
+                      <div className="kubo-history-list">
+                        {savedThreads.map((thr) => {
+                          const isConfirming = confirmDeleteThreadId === thr.id;
+                          const isBusy = busyThreadId === thr.id;
+                          return (
+                            <div key={thr.id} className="kubo-history-item">
                               <button
                                 type="button"
-                                className="kubo-history-del-btn"
-                                onClick={() => setConfirmDeleteThreadId(thr.id)}
+                                className="kubo-history-item-main"
+                                onClick={() => void handleLoadThread(thr.id)}
                                 disabled={Boolean(busyThreadId)}
-                                title="Eliminar hilo guardado"
-                                aria-label={`Eliminar hilo ${thr.title}`}
+                                title="Retomar esta charla"
                               >
-                                <Trash2 size={12} />
+                                <span className="kubo-history-item-title">{thr.title}</span>
+                                <span className="kubo-history-item-meta">
+                                  {thr.messageCount} msgs ·{' '}
+                                  {new Date(thr.updatedAt).toLocaleDateString('es-AR', {
+                                    day: '2-digit',
+                                    month: 'short',
+                                  })}
+                                </span>
                               </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
 
-                  {messages.length > 0 && (
-                    <div className="kubo-history-footer" ref={clearWrapRef}>
-                      {confirmClearOpen ? (
-                        <div className="kubo-history-clear-confirm">
-                          <span>¿Vaciar hilo actual sin guardar?</span>
-                          <div className="kubo-clear-popover-actions">
-                            <button
-                              type="button"
-                              className="kubo-clear-cancel-btn"
-                              onClick={() => setConfirmClearOpen(false)}
-                              disabled={clearing}
-                            >
-                              Cancelar
-                            </button>
-                            <button
-                              type="button"
-                              className="kubo-clear-confirm-btn"
-                              onClick={() => void handleClear()}
-                              disabled={clearing}
-                            >
-                              {clearing ? 'Borrando...' : 'Vaciar'}
-                            </button>
+                              {isConfirming ? (
+                                <div className="kubo-history-confirm-inline">
+                                  <button
+                                    type="button"
+                                    className="kubo-clear-confirm-btn"
+                                    onClick={() => void handleDeleteThread(thr.id)}
+                                    disabled={isBusy}
+                                  >
+                                    {isBusy ? '...' : 'Borrar'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="kubo-clear-cancel-btn"
+                                    onClick={() => setConfirmDeleteThreadId(null)}
+                                    disabled={isBusy}
+                                  >
+                                    No
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="kubo-history-del-btn"
+                                  onClick={() => setConfirmDeleteThreadId(thr.id)}
+                                  disabled={Boolean(busyThreadId)}
+                                  title="Eliminar hilo guardado"
+                                  aria-label={`Eliminar hilo ${thr.title}`}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {messages.length > 0 && (
+                      <div className="kubo-history-footer" ref={clearWrapRef}>
+                        {confirmClearOpen ? (
+                          <div className="kubo-history-clear-confirm">
+                            <span>¿Vaciar hilo actual sin guardar?</span>
+                            <div className="kubo-clear-popover-actions">
+                              <button
+                                type="button"
+                                className="kubo-clear-cancel-btn"
+                                onClick={() => setConfirmClearOpen(false)}
+                                disabled={clearing}
+                              >
+                                Cancelar
+                              </button>
+                              <button
+                                type="button"
+                                className="kubo-clear-confirm-btn"
+                                onClick={() => void handleClear()}
+                                disabled={clearing}
+                              >
+                                {clearing ? 'Borrando...' : 'Vaciar'}
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          className="kubo-history-clear-trigger"
-                          onClick={() => setConfirmClearOpen(true)}
-                          disabled={clearing}
-                        >
-                          <Trash2 size={11} />
-                          <span>Vaciar hilo actual sin archivar</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
+                        ) : (
+                          <button
+                            type="button"
+                            className="kubo-history-clear-trigger"
+                            onClick={() => setConfirmClearOpen(true)}
+                            disabled={clearing}
+                          >
+                            <Trash2 size={11} />
+                            <span>Vaciar hilo actual sin archivar</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -3278,7 +3309,7 @@ export function ChatPanel({
               </div>
               {filteredMentionMembers.map((member, idx) => {
                 const isHighlighted = idx === mentionIndex;
-                const roleShort = cleanRoleSummary(member.role, member.slug).short;
+                const roleShort = cleanRoleSummary(member.role, member.slug, member.shortRole).short;
                 return (
                   <button
                     key={member.slug}

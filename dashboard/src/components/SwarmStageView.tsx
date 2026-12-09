@@ -277,7 +277,7 @@ export function SwarmStageView({
                     />
                     <span className="vitrina-plaque-name">{bot.name}</span>
                   </div>
-                  <div className="vitrina-plaque-role">{shortRole(bot.role)}</div>
+                  <div className="vitrina-plaque-role">{bot.shortRole || shortRole(bot.role)}</div>
                 </div>
               </div>
             );

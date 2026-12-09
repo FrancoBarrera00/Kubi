@@ -307,6 +307,11 @@ export function CreateBotModal({
     }
   };
 
+  const shortRole = useMemo(
+    () => customShortRole.trim() || summarizeShortRole(role),
+    [customShortRole, role]
+  );
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !role.trim()) {
@@ -318,7 +323,7 @@ export function CreateBotModal({
     setSubmitting(true);
     setError(null);
     try {
-      const resolvedShortRole = customShortRole.trim() || summarizeShortRole(role);
+      const resolvedShortRole = shortRole;
       const fallbackRecipe = !isEdit ? resolveBotRecipe(PREVIEW_NEW_BOT_SLUG, color) : null;
       const resolvedBodyType = bodyType || fallbackRecipe?.bodyType;
       const resolvedFaceStyle = faceStyle || fallbackRecipe?.faceStyle;
@@ -391,10 +396,6 @@ export function CreateBotModal({
   }, [initial?.slug, initial?.name, color, bodyType, faceStyle, headAccessory]);
 
   const submitAccent = useMemo(() => getReadableAccentColor(color, theme), [color, theme]);
-  const shortRole = useMemo(
-    () => customShortRole.trim() || summarizeShortRole(role),
-    [customShortRole, role]
-  );
 
   const studioThemeStyle = useMemo<CSSProperties>(() => {
     const { r, g, b } = submitAccent.rgb;
