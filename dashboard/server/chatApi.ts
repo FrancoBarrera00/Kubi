@@ -28,6 +28,7 @@ import {
 import { testDirectConnectorConnection } from './directConnectors';
 import {
   buildOAuthPopupResultHtml,
+  checkGoogleOAuthPort,
   completeGoogleOAuthCallback,
   resolveGoogleOAuthClientCreds,
   startGoogleOAuthFlow,
@@ -40,6 +41,7 @@ import {
   buildTurnToolSuite,
   getPendingActionForBot,
   savePendingActionForBot,
+  supersedePendingActionsForBot,
   updatePendingActionStatus,
   type PendingActionCardData,
   type UnifiedToolEntry,
@@ -80,9 +82,19 @@ const VALID_GEMINI_MODELS = new Set<string>([
   'gemini-4-argon',
 ]);
 
-function buildFailoverChain(primaryModel: string): string[] {
+function buildFailoverChain(
+  primaryModel: string,
+  options?: { quotaSaver?: boolean; maxModel?: string }
+): string[] {
   const normalized = normalizeModel(primaryModel);
-  return Array.from(new Set([normalized, ...FAILOVER_MODELS]));
+  const baseChain = Array.from(new Set([normalized, ...FAILOVER_MODELS]));
+  if (!options?.quotaSaver) {
+    return baseChain;
+  }
+  const ceilingModel = normalizeModel(options.maxModel ?? primaryModel);
+  const maxRank = MODEL_WEIGHT_RANK[ceilingModel] ?? 1;
+  const filtered = baseChain.filter((m) => (MODEL_WEIGHT_RANK[m] ?? 99) <= maxRank);
+  return filtered.length > 0 ? filtered : [normalized];
 }
 
 function normalizeModel(raw?: string): string {
@@ -316,9 +328,10 @@ export async function generateWithFallback(
   ai: GoogleGenAI,
   requestedModel: string,
   contents: Content[] | string,
-  config: Record<string, unknown>
+  config: Record<string, unknown>,
+  failoverOptions?: { quotaSaver?: boolean; maxModel?: string }
 ): Promise<{ response: GenerateContentResponse; usedModel: string }> {
-  const candidates = buildFailoverChain(requestedModel);
+  const candidates = buildFailoverChain(requestedModel, failoverOptions);
 
   let lastError: unknown;
   for (let i = 0; i < candidates.length; i += 1) {
@@ -357,6 +370,18 @@ export interface ChatAttachment {
   relativePath: string;
   summary?: string;
   mimeType?: string;
+  imageEngine?: 'nano-banana' | 'fallback';
+  imageEngineLabel?: string;
+}
+
+export interface StoredChatThread {
+  id: string;
+  title: string;
+  preview: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+  messages: StoredChatMessage[];
 }
 
 export interface ChatCitation {
@@ -608,6 +633,135 @@ async function writeHistoryFile(
   );
 }
 
+function deriveThreadsPathFromHistory(historyPath: string): string {
+  if (historyPath.endsWith('chat_history.json')) {
+    return historyPath.replace(/chat_history\.json$/, 'chat_threads.json');
+  }
+  return historyPath.replace(/\.json$/i, '_threads.json');
+}
+
+function summarizeThread(thread: StoredChatThread) {
+  return {
+    id: thread.id,
+    title: thread.title,
+    preview: thread.preview,
+    messageCount: thread.messageCount,
+    createdAt: thread.createdAt,
+    updatedAt: thread.updatedAt,
+  };
+}
+
+function buildThreadTitleFromMessages(messages: StoredChatMessage[]): {
+  title: string;
+  preview: string;
+} {
+  const firstUser = messages.find((m) => m.role === 'user' && m.text.trim());
+  const lastMsg = [...messages].reverse().find((m) => m.text.trim());
+  const rawTitle = (firstUser?.text ?? lastMsg?.text ?? 'Charla guardada')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const title =
+    rawTitle.length > 52 ? `${rawTitle.slice(0, 50).trimEnd()}…` : rawTitle || 'Charla guardada';
+  const rawPreview = (lastMsg?.text ?? rawTitle).replace(/\s+/g, ' ').trim();
+  const preview =
+    rawPreview.length > 90 ? `${rawPreview.slice(0, 88).trimEnd()}…` : rawPreview;
+  return { title, preview };
+}
+
+async function readThreadsFile(threadsPath: string): Promise<StoredChatThread[]> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(threadsPath, 'utf-8')) as {
+      threads?: StoredChatThread[];
+    };
+    return Array.isArray(parsed.threads) ? parsed.threads : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeThreadsFile(
+  threadsPath: string,
+  threads: StoredChatThread[]
+): Promise<void> {
+  await fs.mkdir(path.dirname(threadsPath), { recursive: true });
+  // Conservar hasta los últimos 40 hilos ordenados por fecha más reciente
+  const sorted = [...threads]
+    .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+    .slice(0, 40);
+  await fs.writeFile(threadsPath, JSON.stringify({ threads: sorted }, null, 2), 'utf-8');
+}
+
+async function archiveMessagesToThreads(
+  historyPath: string,
+  messages: StoredChatMessage[]
+): Promise<{ archivedThread: StoredChatThread | null; threads: StoredChatThread[] }> {
+  const threadsPath = deriveThreadsPathFromHistory(historyPath);
+  const existing = await readThreadsFile(threadsPath);
+  if (messages.length === 0) {
+    return { archivedThread: null, threads: existing };
+  }
+  const { title, preview } = buildThreadTitleFromMessages(messages);
+  const createdAt = messages[0]?.timestamp || nowIso();
+  const updatedAt = messages[messages.length - 1]?.timestamp || nowIso();
+  const thread: StoredChatThread = {
+    id: `thr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    title,
+    preview,
+    messageCount: messages.length,
+    createdAt,
+    updatedAt,
+    messages: messages.slice(-60),
+  };
+  const nextThreads = [thread, ...existing];
+  await writeThreadsFile(threadsPath, nextThreads);
+  return { archivedThread: thread, threads: nextThreads.slice(0, 40) };
+}
+
+function markHistoryPendingActionsSuperseded(
+  history: StoredChatMessage[],
+  excludeActionId?: string
+): { updatedHistory: StoredChatMessage[]; supersededIds: string[] } {
+  const supersededIds: string[] = [];
+  const resolvedAt = nowIso();
+  const updatedHistory = history.map((msg) => {
+    if (
+      msg.pendingAction &&
+      msg.pendingAction.status === 'pending' &&
+      msg.pendingAction.actionId !== excludeActionId
+    ) {
+      supersededIds.push(msg.pendingAction.actionId);
+      return {
+        ...msg,
+        pendingAction: {
+          ...msg.pendingAction,
+          status: 'superseded' as const,
+          resolvedAt,
+          resultSummary: 'Reemplazada por una nueva acción.',
+        },
+      };
+    }
+    return msg;
+  });
+  return { updatedHistory, supersededIds };
+}
+
+function buildContentDisposition(inline: boolean, fileName: string): string {
+  const cleanName = fileName.replace(/[\r\n"]/g, '').trim() || 'archivo';
+  const asciiFallback =
+    cleanName
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^\x20-\x7E]/g, '_')
+      .replace(/["\\;]/g, '_')
+      .replace(/_+/g, '_')
+      .trim() || 'archivo';
+  const encoded = encodeURIComponent(cleanName).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+  return `${inline ? 'inline' : 'attachment'}; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+}
+
 const MAX_MEMORY_PROMPT_CHARS = 1500;
 const SLIDING_HISTORY_MESSAGES = 10;
 
@@ -700,7 +854,10 @@ export function sanitizeWorkspaceFileName(raw: string): string {
   const base = path.basename(String(raw ?? '').replace(/\\/g, '/'));
   let clean = base
     .normalize('NFC')
-    .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '')
+    .replace(/[\u2012\u2013\u2014\u2015]/g, '-')
+    .replace(/[\u2018\u2019\u201C\u201D\u00AB\u00BB]/g, '')
+    .replace(/[^\u0020-\u00FF]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f<>:"/\\|?*]/g, '')
     .replace(/\.\.+/g, '.')
     .replace(/\s+/g, '_')
     .replace(/^[.\-_]+/, '')
@@ -1374,7 +1531,10 @@ async function runBotTurn(params: {
           }
         }
 
-        const candidateModels = buildFailoverChain(activeModel);
+        const candidateModels = buildFailoverChain(activeModel, {
+          quotaSaver,
+          maxModel: model,
+        });
         let prevInteractionId: string | undefined;
         let currentInput: unknown = inputBlocks;
 
@@ -1804,7 +1964,10 @@ async function runBotTurn(params: {
         let streamedAnyText = false;
 
         if (onDelta) {
-          const candidates = buildFailoverChain(activeModel);
+          const candidates = buildFailoverChain(activeModel, {
+            quotaSaver,
+            maxModel: model,
+          });
           let streamedOk = false;
           let lastStreamErr: unknown;
 
@@ -1886,18 +2049,30 @@ async function runBotTurn(params: {
           let response: GenerateContentResponse;
           let usedModel: string;
           try {
-            const r = await generateWithFallback(ai, activeModel, contents, {
-              ...baseConfig,
-              ...(combinedTools.length > 0 ? { tools: combinedTools } : {}),
-            });
+            const r = await generateWithFallback(
+              ai,
+              activeModel,
+              contents,
+              {
+                ...baseConfig,
+                ...(combinedTools.length > 0 ? { tools: combinedTools } : {}),
+              },
+              { quotaSaver, maxModel: model }
+            );
             response = r.response;
             usedModel = r.usedModel;
           } catch {
             // Si un modelo legacy rechaza combinar googleSearch + functionDeclarations en generateContent
-            const r = await generateWithFallback(ai, activeModel, contents, {
-              ...baseConfig,
-              ...(fnDecls.length > 0 ? { tools: [{ functionDeclarations: fnDecls }] } : {}),
-            });
+            const r = await generateWithFallback(
+              ai,
+              activeModel,
+              contents,
+              {
+                ...baseConfig,
+                ...(fnDecls.length > 0 ? { tools: [{ functionDeclarations: fnDecls }] } : {}),
+              },
+              { quotaSaver, maxModel: model }
+            );
             response = r.response;
             usedModel = r.usedModel;
           }
@@ -2493,6 +2668,18 @@ export async function handleChatApiRequest(
         ok: false,
         error:
           'Cargá tu Google OAuth Client ID en "Credenciales OAuth" (una sola vez) o agregá GOOGLE_OAUTH_CLIENT_ID en .env.',
+      });
+      return true;
+    }
+
+    const portCheck = checkGoogleOAuthPort(req);
+    if (!portCheck.ok) {
+      sendJson(res, 409, {
+        ok: false,
+        portMismatch: true,
+        currentPort: portCheck.currentPort,
+        expectedPort: portCheck.expectedPort,
+        error: `Kubi está corriendo en el puerto ${portCheck.currentPort} en lugar del ${portCheck.expectedPort}. Liberá el puerto ${portCheck.expectedPort} y reiniciá Kubi en http://localhost:${portCheck.expectedPort} antes de conectar Google OAuth para evitar el error redirect_uri_mismatch.`,
       });
       return true;
     }
@@ -3124,6 +3311,149 @@ export async function handleChatApiRequest(
     return true;
   }
 
+  // 3a. Multi-Hilo por Kubi / Equipo: GET /api/chat/threads, POST /api/chat/threads/new, POST /api/chat/threads/load, DELETE /api/chat/threads/:threadId
+  if (
+    urlObj.pathname === '/api/chat/threads' ||
+    urlObj.pathname === '/api/chat/threads/new' ||
+    urlObj.pathname === '/api/chat/threads/load' ||
+    urlObj.pathname.startsWith('/api/chat/threads/')
+  ) {
+    const resolveTargetHistoryPath = async (
+      params: { bot?: string; teamId?: string; mode?: string }
+    ): Promise<string | null> => {
+      const tId = (params.teamId ?? '').trim();
+      const bSlug = (params.bot ?? '').trim();
+      const md = (params.mode ?? '').trim();
+      if (tId && /^[a-z0-9-_]+$/i.test(tId)) {
+        return resolveTeamHistoryPath(repoRoot, botsDir, tId);
+      }
+      if (md === 'team') {
+        return resolveTeamHistoryPath(repoRoot, botsDir, DEFAULT_TEAM_ID);
+      }
+      if (bSlug && /^[a-z0-9-_]+$/i.test(bSlug)) {
+        return path.join(botsDir, bSlug, 'chat_history.json');
+      }
+      return null;
+    };
+
+    if (urlObj.pathname === '/api/chat/threads' && req.method === 'GET') {
+      const historyPath = await resolveTargetHistoryPath({
+        bot: urlObj.searchParams.get('bot') ?? '',
+        teamId: urlObj.searchParams.get('teamId') ?? '',
+        mode: urlObj.searchParams.get('mode') ?? '',
+      });
+      if (!historyPath) {
+        sendJson(res, 400, { error: 'Parámetro bot, teamId o mode=team requerido.' });
+        return true;
+      }
+      const threads = await readThreadsFile(deriveThreadsPathFromHistory(historyPath));
+      sendJson(res, 200, { threads: threads.map(summarizeThread) });
+      return true;
+    }
+
+    if (urlObj.pathname === '/api/chat/threads/new' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const historyPath = await resolveTargetHistoryPath({
+        bot: typeof body.bot === 'string' ? body.bot : '',
+        teamId: typeof body.teamId === 'string' ? body.teamId : '',
+        mode: typeof body.mode === 'string' ? body.mode : '',
+      });
+      if (!historyPath) {
+        sendJson(res, 400, { error: 'Parámetro bot o teamId requerido.' });
+        return true;
+      }
+      const currentMessages = await readHistoryFile(historyPath);
+      const { archivedThread, threads } = await archiveMessagesToThreads(
+        historyPath,
+        currentMessages
+      );
+      await writeHistoryFile(historyPath, []);
+      if (body.teamId === DEFAULT_TEAM_ID || body.mode === 'team') {
+        const legacyPath = path.join(botsDir, 'team_chat_history.json');
+        await writeHistoryFile(legacyPath, []).catch(() => undefined);
+      }
+      sendJson(res, 200, {
+        ok: true,
+        archivedThread: archivedThread ? summarizeThread(archivedThread) : null,
+        threads: threads.map(summarizeThread),
+      });
+      return true;
+    }
+
+    if (urlObj.pathname === '/api/chat/threads/load' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const threadId = typeof body.threadId === 'string' ? body.threadId.trim() : '';
+      const historyPath = await resolveTargetHistoryPath({
+        bot: typeof body.bot === 'string' ? body.bot : '',
+        teamId: typeof body.teamId === 'string' ? body.teamId : '',
+        mode: typeof body.mode === 'string' ? body.mode : '',
+      });
+      if (!historyPath || !threadId) {
+        sendJson(res, 400, { error: 'Se requieren threadId y bot/teamId.' });
+        return true;
+      }
+      const threadsPath = deriveThreadsPathFromHistory(historyPath);
+      const threads = await readThreadsFile(threadsPath);
+      const targetIdx = threads.findIndex((t) => t.id === threadId);
+      if (targetIdx === -1) {
+        sendJson(res, 404, { error: 'Hilo no encontrado.' });
+        return true;
+      }
+      const targetThread = threads[targetIdx];
+      const remainingThreads = threads.filter((t) => t.id !== threadId);
+
+      // Archivar el hilo actual antes de reemplazarlo para evitar cualquier pérdida accidental
+      const currentMessages = await readHistoryFile(historyPath);
+      if (currentMessages.length > 0) {
+        const { title, preview } = buildThreadTitleFromMessages(currentMessages);
+        remainingThreads.unshift({
+          id: `thr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          title,
+          preview,
+          messageCount: currentMessages.length,
+          createdAt: currentMessages[0]?.timestamp || nowIso(),
+          updatedAt: currentMessages[currentMessages.length - 1]?.timestamp || nowIso(),
+          messages: currentMessages.slice(-60),
+        });
+      }
+
+      await writeThreadsFile(threadsPath, remainingThreads);
+      await writeHistoryFile(historyPath, targetThread.messages);
+      const savedThreads = await readThreadsFile(threadsPath);
+      sendJson(res, 200, {
+        ok: true,
+        messages: targetThread.messages,
+        threads: savedThreads.map(summarizeThread),
+      });
+      return true;
+    }
+
+    if (urlObj.pathname.startsWith('/api/chat/threads/') && req.method === 'DELETE') {
+      const threadId = decodeURIComponent(
+        urlObj.pathname.replace('/api/chat/threads/', '')
+      ).trim();
+      const historyPath = await resolveTargetHistoryPath({
+        bot: urlObj.searchParams.get('bot') ?? '',
+        teamId: urlObj.searchParams.get('teamId') ?? '',
+        mode: urlObj.searchParams.get('mode') ?? '',
+      });
+      if (!historyPath || !threadId) {
+        sendJson(res, 400, { error: 'Se requieren threadId y bot/teamId.' });
+        return true;
+      }
+      const threadsPath = deriveThreadsPathFromHistory(historyPath);
+      const threads = await readThreadsFile(threadsPath);
+      const nextThreads = threads.filter((t) => t.id !== threadId);
+      await writeThreadsFile(threadsPath, nextThreads);
+      sendJson(res, 200, {
+        ok: true,
+        deletedId: threadId,
+        threads: nextThreads.map(summarizeThread),
+      });
+      return true;
+    }
+  }
+
   // 3. GET / DELETE /api/chat/history
   if (urlObj.pathname === '/api/chat/history') {
     const mode = urlObj.searchParams.get('mode');
@@ -3295,7 +3625,19 @@ export async function handleChatApiRequest(
           timestamp: nowIso(),
         };
 
-        await writeHistoryFile(historyPath, [...existingHistory, userEntry, botEntry]);
+        let historyToSave = existingHistory;
+        let supersededActionIds: string[] = [];
+        if (result.pendingAction) {
+          await supersedePendingActionsForBot(botsDir, botSlug, result.pendingAction.actionId);
+          const sup = markHistoryPendingActionsSuperseded(
+            existingHistory,
+            result.pendingAction.actionId
+          );
+          historyToSave = sup.updatedHistory;
+          supersededActionIds = sup.supersededIds;
+        }
+
+        await writeHistoryFile(historyPath, [...historyToSave, userEntry, botEntry]);
 
         writeSse('done', {
           reply: result.reply,
@@ -3306,6 +3648,7 @@ export async function handleChatApiRequest(
           toolsUsed: result.toolsUsed,
           citations: result.citations,
           pendingAction: result.pendingAction,
+          supersededActionIds,
           suggestedConnector: result.suggestedConnector,
           message: botEntry,
           userMessage: userEntry,
@@ -3355,7 +3698,19 @@ export async function handleChatApiRequest(
       timestamp: nowIso(),
     };
 
-    await writeHistoryFile(historyPath, [...existingHistory, userEntry, botEntry]);
+    let historyToSave = existingHistory;
+    let supersededActionIds: string[] = [];
+    if (result.pendingAction) {
+      await supersedePendingActionsForBot(botsDir, botSlug, result.pendingAction.actionId);
+      const sup = markHistoryPendingActionsSuperseded(
+        existingHistory,
+        result.pendingAction.actionId
+      );
+      historyToSave = sup.updatedHistory;
+      supersededActionIds = sup.supersededIds;
+    }
+
+    await writeHistoryFile(historyPath, [...historyToSave, userEntry, botEntry]);
 
     sendJson(res, 200, {
       reply: result.reply,
@@ -3366,6 +3721,7 @@ export async function handleChatApiRequest(
       toolsUsed: result.toolsUsed,
       citations: result.citations,
       pendingAction: result.pendingAction,
+      supersededActionIds,
       suggestedConnector: result.suggestedConnector,
       message: botEntry,
       userMessage: userEntry,
@@ -3608,10 +3964,28 @@ export async function handleChatApiRequest(
       }
     }
 
-    await writeHistoryFile(historyPath, [...existingHistory, userEntry, ...newBotEntries]);
+    let teamHistoryToSave = existingHistory;
+    let supersededActionIds: string[] = [];
+    const newestTeamAction = [...newBotEntries].reverse().find((e) => e.pendingAction)?.pendingAction;
+    if (newestTeamAction) {
+      await supersedePendingActionsForBot(
+        botsDir,
+        newestTeamAction.botSlug,
+        newestTeamAction.actionId
+      );
+      const sup = markHistoryPendingActionsSuperseded(
+        existingHistory,
+        newestTeamAction.actionId
+      );
+      teamHistoryToSave = sup.updatedHistory;
+      supersededActionIds = sup.supersededIds;
+    }
+
+    await writeHistoryFile(historyPath, [...teamHistoryToSave, userEntry, ...newBotEntries]);
     sendJson(res, 200, {
       messages: newBotEntries,
       userMessage: userEntry,
+      supersededActionIds,
       teamId: effectiveTeamId,
     });
     return true;
@@ -3652,7 +4026,7 @@ export async function handleChatApiRequest(
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader(
       'Content-Disposition',
-      `${inline ? 'inline' : 'attachment'}; filename="${fileName.replace(/"/g, '')}"`
+      buildContentDisposition(inline, fileName)
     );
     res.end(bytes);
     return true;

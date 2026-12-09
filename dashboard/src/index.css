@@ -11424,3 +11424,463 @@ body,
   border-color: rgba(219, 39, 119, 0.28);
   color: #be185d;
 }
+
+
+/* ============================================================================
+   Escenario B: Offline Banner, PDF Preview, Image Engine & Copy, Multi-Hilo,
+   Superseded Cards & Clickable Model Pill
+   ============================================================================ */
+
+.kubo-offline-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  background: rgba(245, 158, 11, 0.14);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.32);
+  color: #fde68a;
+  font-size: 12.5px;
+  z-index: 40;
+}
+
+[data-theme='light'] .kubo-offline-banner {
+  background: rgba(245, 158, 11, 0.14);
+  color: #92400e;
+  border-bottom-color: rgba(217, 119, 6, 0.3);
+}
+
+.kubo-offline-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.kubo-offline-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.18);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.kubo-offline-retry-btn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.28);
+}
+
+.kubo-preview-pdf-frame {
+  width: 100%;
+  height: 100%;
+  min-height: 62vh;
+  border: none;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.kubo-preview-download-error {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  color: #fca5a5;
+  font-size: 12.5px;
+}
+
+[data-theme='light'] .kubo-preview-download-error {
+  color: #b91c1c;
+}
+
+.kubo-image-engine-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.kubo-image-engine-badge.is-primary {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.kubo-image-engine-badge.is-fallback {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+[data-theme='light'] .kubo-image-engine-badge.is-primary {
+  color: #b45309;
+}
+
+[data-theme='light'] .kubo-image-engine-badge.is-fallback {
+  color: #0369a1;
+}
+
+.fb-copy-img-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(148, 163, 184, 0.12);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+}
+
+.fb-copy-img-btn:hover {
+  background: rgba(148, 163, 184, 0.22);
+}
+
+.fb-copy-img-btn.is-copied {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.42);
+  color: #34d399;
+}
+
+[data-theme='light'] .fb-copy-img-btn.is-copied {
+  color: #047857;
+}
+
+/* Multi-hilo: botón y popover de Historial */
+.kubo-history-wrap {
+  position: relative;
+}
+
+.kubo-history-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.kubo-history-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 310px;
+  max-width: calc(100vw - 32px);
+  border-radius: 14px;
+  background: #111827;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+  padding: 10px;
+  z-index: 60;
+}
+
+[data-theme='light'] .kubo-history-popover {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.14);
+}
+
+.kubo-history-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  font-size: 12px;
+}
+
+.kubo-history-popover-head span {
+  opacity: 0.65;
+  font-size: 11px;
+}
+
+.kubo-history-empty {
+  margin: 10px 4px 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  opacity: 0.72;
+}
+
+.kubo-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.kubo-history-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  transition: background 0.15s ease;
+}
+
+.kubo-history-item:hover {
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.kubo-history-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 4px 6px;
+}
+
+.kubo-history-item-title {
+  width: 100%;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kubo-history-item-meta {
+  font-size: 11px;
+  opacity: 0.62;
+}
+
+.kubo-history-del-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.55;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.kubo-history-del-btn:hover {
+  opacity: 1;
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.kubo-history-confirm-inline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.kubo-history-footer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.kubo-history-clear-trigger {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.68;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.kubo-history-clear-trigger:hover {
+  opacity: 1;
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.kubo-history-clear-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+  padding: 4px;
+}
+
+/* Tarjeta de confirmación reemplazada */
+.kubo-confirm-action-card.status-superseded {
+  opacity: 0.68;
+  border-style: dashed;
+}
+
+.kubo-confirm-state-tag.superseded {
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8;
+}
+
+[data-theme='light'] .kubo-confirm-state-tag.superseded {
+  color: #475569;
+}
+
+/* Píldora de modelo clicable */
+.kubo-model-quick-wrap {
+  position: relative;
+}
+
+.kubo-model-quick-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 2px 8px;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.kubo-model-quick-trigger:hover,
+.kubo-model-quick-trigger.is-open {
+  background: rgba(148, 163, 184, 0.14);
+  border-color: rgba(148, 163, 184, 0.24);
+}
+
+.kubo-model-quick-chevron {
+  transition: transform 0.15s ease;
+}
+
+.kubo-model-quick-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.kubo-model-quick-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  width: 270px;
+  border-radius: 14px;
+  background: #111827;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+  padding: 10px;
+  z-index: 65;
+  text-align: left;
+}
+
+[data-theme='light'] .kubo-model-quick-popover {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.14);
+}
+
+.kubo-model-quick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  padding: 2px 4px 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.kubo-model-quick-saver-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 6px;
+  margin-top: 6px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.22);
+  cursor: pointer;
+}
+
+.kubo-model-quick-saver-texts {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.kubo-model-quick-saver-texts strong {
+  font-size: 12px;
+}
+
+.kubo-model-quick-saver-texts span {
+  font-size: 10.5px;
+  opacity: 0.72;
+}
+
+.kubo-model-quick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+}
+
+.kubo-model-quick-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.kubo-model-quick-option:hover {
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.kubo-model-quick-option.is-selected {
+  background: rgba(56, 189, 248, 0.14);
+  font-weight: 600;
+}
+
+.kubo-model-quick-opt-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kubo-model-quick-opt-check {
+  width: 14px;
+  display: inline-flex;
+  justify-content: center;
+  color: #38bdf8;
+}

@@ -15,6 +15,8 @@ export interface NanoBananaResult {
   downloadUrl?: string;
   mimeType?: string;
   modelUsed?: string;
+  engine?: 'nano-banana' | 'fallback';
+  engineLabel?: string;
   caption?: string;
   error?: string;
 }
@@ -23,6 +25,68 @@ const PRIMARY_IMAGE_MODEL = 'gemini-nano-banana-2.1';
 const FALLBACK_IMAGE_MODELS = ['gemini-3.1-flash-lite-image'];
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+
+function aspectRatioToDimensions(aspectRatio?: string): { width: number; height: number } {
+  switch ((aspectRatio ?? '').trim()) {
+    case '16:9':
+      return { width: 1280, height: 720 };
+    case '9:16':
+      return { width: 720, height: 1280 };
+    case '4:3':
+      return { width: 1152, height: 864 };
+    case '3:4':
+      return { width: 864, height: 1152 };
+    case '21:9':
+      return { width: 1344, height: 576 };
+    default:
+      return { width: 1024, height: 1024 };
+  }
+}
+
+async function generateImageWithFreeFallback(params: {
+  prompt: string;
+  aspectRatio?: string;
+}): Promise<{ bytes: Buffer; mimeType: string } | null> {
+  const { width, height } = aspectRatioToDimensions(params.aspectRatio);
+  const compactPrompt = params.prompt.replace(/\s+/g, ' ').trim().slice(0, 600);
+  const seed = Math.floor(Math.random() * 1_000_000);
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+    compactPrompt
+  )}?width=${width}&height=${height}&nologo=true&seed=${seed}`;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const targetUrl =
+        attempt === 0
+          ? url
+          : `https://image.pollinations.ai/prompt/${encodeURIComponent(
+              compactPrompt.slice(0, 280)
+            )}?width=1024&height=1024&nologo=true`;
+      const res = await fetch(targetUrl, {
+        headers: {
+          Accept: 'image/png,image/jpeg,image/webp,image/*;q=0.8',
+          'User-Agent': 'Kubi-Visual-Fallback/1.0',
+        },
+        signal: AbortSignal.timeout(35_000),
+      });
+      if (!res.ok) continue;
+      const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+      if (!contentType.startsWith('image/')) continue;
+      const arr = await res.arrayBuffer();
+      const bytes = Buffer.from(arr);
+      if (bytes.length < 512) continue;
+      const mimeType = contentType.includes('png')
+        ? 'image/png'
+        : contentType.includes('webp')
+          ? 'image/webp'
+          : 'image/jpeg';
+      return { bytes, mimeType };
+    } catch {
+      // Reintentar una vez y si falla devolver null de forma aislada
+    }
+  }
+  return null;
+}
 
 function extFromMime(mimeType: string): string {
   const lower = mimeType.toLowerCase();
@@ -181,146 +245,201 @@ export async function editOrGenerateImageWithNanoBanana(params: {
       }`;
   const effectivePrompt = `${cleanPrompt}.${ratioNote}${qualityDirection}`;
 
-  const ai = new GoogleGenAI({ apiKey });
-  const modelsToTry = [PRIMARY_IMAGE_MODEL, ...FALLBACK_IMAGE_MODELS];
-
-  let generatedBase64 = '';
+  let generatedBytes: Buffer | null = null;
   let generatedMime = 'image/png';
   let generatedCaption = '';
   let usedModel = PRIMARY_IMAGE_MODEL;
+  let usedEngine: 'nano-banana' | 'fallback' = 'nano-banana';
   let lastError: unknown = null;
 
-  for (const candidateModel of modelsToTry) {
-    // 1. Intentar primero mediante Interactions API (estándar actual de Nano Banana 2.1)
-    try {
-      const interactionInput = referenceImage
-        ? [
-            { type: 'text' as const, text: effectivePrompt },
-            {
-              type: 'image' as const,
-              data: referenceImage.base64Data,
-              mime_type: referenceImage.mimeType as 'image/png' | 'image/jpeg' | 'image/webp',
-            },
-          ]
-        : effectivePrompt;
+  if (apiKey.trim()) {
+    const ai = new GoogleGenAI({ apiKey });
+    const modelsToTry = [PRIMARY_IMAGE_MODEL, ...FALLBACK_IMAGE_MODELS];
 
-      const interaction = await ai.interactions.create({
-        model: candidateModel,
-        input: interactionInput,
-        store: false,
-      });
+    for (const candidateModel of modelsToTry) {
+      let generatedBase64 = '';
+      // 1. Intentar primero mediante Interactions API (estándar actual de Nano Banana 2.1)
+      try {
+        const interactionInput = referenceImage
+          ? [
+              { type: 'text' as const, text: effectivePrompt },
+              {
+                type: 'image' as const,
+                data: referenceImage.base64Data,
+                mime_type: referenceImage.mimeType as 'image/png' | 'image/jpeg' | 'image/webp',
+              },
+            ]
+          : effectivePrompt;
 
-      const outImg = interaction.output_image as
-        | { data?: string; mime_type?: string }
-        | null
-        | undefined;
-      if (outImg?.data) {
-        generatedBase64 = outImg.data;
-        generatedMime = outImg.mime_type || 'image/png';
-        generatedCaption = interaction.output_text?.trim() || '';
-        usedModel = candidateModel;
-        break;
-      }
+        const interaction = await ai.interactions.create({
+          model: candidateModel,
+          input: interactionInput,
+          store: false,
+        });
 
-      // Buscar en interaction.steps si vino intercalada con texto
-      for (const step of interaction.steps ?? []) {
-        if (step.type === 'model_output' && Array.isArray(step.content)) {
-          for (const block of step.content) {
-            const b = block as unknown as Record<string, unknown>;
-            if (b.type === 'image' && typeof b.data === 'string' && b.data) {
-              generatedBase64 = b.data;
-              generatedMime = typeof b.mime_type === 'string' ? b.mime_type : 'image/png';
-              usedModel = candidateModel;
-            } else if (b.type === 'text' && typeof b.text === 'string' && !generatedCaption) {
-              generatedCaption = b.text.trim();
+        const outImg = interaction.output_image as
+          | { data?: string; mime_type?: string }
+          | null
+          | undefined;
+        if (outImg?.data) {
+          generatedBase64 = outImg.data;
+          generatedMime = outImg.mime_type || 'image/png';
+          generatedCaption = interaction.output_text?.trim() || '';
+          usedModel = candidateModel;
+        }
+
+        // Buscar en interaction.steps si vino intercalada con texto
+        if (!generatedBase64) {
+          for (const step of interaction.steps ?? []) {
+            if (step.type === 'model_output' && Array.isArray(step.content)) {
+              for (const block of step.content) {
+                const b = block as unknown as Record<string, unknown>;
+                if (b.type === 'image' && typeof b.data === 'string' && b.data) {
+                  generatedBase64 = b.data;
+                  generatedMime = typeof b.mime_type === 'string' ? b.mime_type : 'image/png';
+                  usedModel = candidateModel;
+                } else if (b.type === 'text' && typeof b.text === 'string' && !generatedCaption) {
+                  generatedCaption = b.text.trim();
+                }
+              }
             }
           }
         }
-      }
-      if (generatedBase64) break;
-    } catch (err) {
-      lastError = err;
-    }
-
-    // 2. Fallback compatible vía generateContent con responseModalities: ['TEXT', 'IMAGE']
-    try {
-      const parts = referenceImage
-        ? [
-            { text: effectivePrompt },
-            {
-              inlineData: {
-                mimeType: referenceImage.mimeType,
-                data: referenceImage.base64Data,
-              },
-            },
-          ]
-        : [{ text: effectivePrompt }];
-
-      const resp = await ai.models.generateContent({
-        model: candidateModel,
-        contents: [{ role: 'user', parts }],
-        config: {
-          responseModalities: ['TEXT', 'IMAGE'],
-          ...(aspectRatio && validRatios.has(aspectRatio.trim())
-            ? { imageConfig: { aspectRatio: aspectRatio.trim() } }
-            : {}),
-        },
-      });
-
-      for (const p of resp.candidates?.[0]?.content?.parts ?? []) {
-        if (p.inlineData?.data) {
-          generatedBase64 = p.inlineData.data;
-          generatedMime = p.inlineData.mimeType || 'image/png';
-          usedModel = candidateModel;
-        } else if (p.text && !generatedCaption) {
-          generatedCaption = p.text.trim();
+        if (generatedBase64) {
+          generatedBytes = Buffer.from(generatedBase64, 'base64');
+          usedEngine = 'nano-banana';
+          break;
         }
+      } catch (err) {
+        lastError = err;
       }
-      if (generatedBase64) break;
-    } catch (err) {
-      lastError = err;
+
+      // 2. Fallback compatible vía generateContent con responseModalities: ['TEXT', 'IMAGE']
+      try {
+        const parts = referenceImage
+          ? [
+              { text: effectivePrompt },
+              {
+                inlineData: {
+                  mimeType: referenceImage.mimeType,
+                  data: referenceImage.base64Data,
+                },
+              },
+            ]
+          : [{ text: effectivePrompt }];
+
+        const resp = await ai.models.generateContent({
+          model: candidateModel,
+          contents: [{ role: 'user', parts }],
+          config: {
+            responseModalities: ['TEXT', 'IMAGE'],
+            ...(aspectRatio && validRatios.has(aspectRatio.trim())
+              ? { imageConfig: { aspectRatio: aspectRatio.trim() } }
+              : {}),
+          },
+        });
+
+        for (const p of resp.candidates?.[0]?.content?.parts ?? []) {
+          if (p.inlineData?.data) {
+            generatedBase64 = p.inlineData.data;
+            generatedMime = p.inlineData.mimeType || 'image/png';
+            usedModel = candidateModel;
+          } else if (p.text && !generatedCaption) {
+            generatedCaption = p.text.trim();
+          }
+        }
+        if (generatedBase64) {
+          generatedBytes = Buffer.from(generatedBase64, 'base64');
+          usedEngine = 'nano-banana';
+          break;
+        }
+      } catch (err) {
+        lastError = err;
+      }
     }
   }
 
-  if (!generatedBase64) {
-    const errMsg =
-      lastError instanceof Error
-        ? lastError.message
-        : 'Nano Banana no devolvió una imagen para este pedido.';
-    return { ok: false, error: errMsg };
-  }
-
-  const wsDir = path.join(botsDir, botSlug, 'workspace');
-  await fs.mkdir(wsDir, { recursive: true });
-
-  const ext = extFromMime(generatedMime);
-  const stem = sanitizeImageStem(
-    filenameHint || (referenceImage ? `editada_${referenceImage.fileName}` : 'imagen_nano_banana')
-  );
-  let fileName = `${stem}${ext}`;
-  for (let n = 2; n < 200; n += 1) {
-    try {
-      await fs.access(path.join(wsDir, fileName));
-      fileName = `${stem}-${n}${ext}`;
-    } catch {
-      break;
+  // 3. Respaldo visual gratuito automático (sin API Key) si Nano Banana falló por cuota (429), permisos (403), demanda (503) o error
+  if (!generatedBytes) {
+    const fallbackPrompt = `${cleanPrompt}. High quality, crisp lighting, clean composition${
+      asksExplicitText ? '' : ', no watermark, no random text'
+    }`;
+    const freeRes = await generateImageWithFreeFallback({
+      prompt: fallbackPrompt,
+      aspectRatio,
+    });
+    if (freeRes) {
+      generatedBytes = freeRes.bytes;
+      generatedMime = freeRes.mimeType;
+      usedModel = 'pollinations-fallback';
+      usedEngine = 'fallback';
+      generatedCaption = 'Imagen generada con Motor Visual Respaldo';
     }
   }
 
-  const bytes = Buffer.from(generatedBase64, 'base64');
-  await fs.writeFile(path.join(wsDir, fileName), bytes);
+  if (!generatedBytes) {
+    const rawMsg =
+      lastError instanceof Error ? lastError.message : '';
+    const isQuota = /\b(?:429|403|503)\b|quota|resource_exhausted|billing|permission_denied|unavailable/i.test(
+      rawMsg
+    );
+    return {
+      ok: false,
+      error: isQuota
+        ? 'No se pudo generar la imagen en este intento (el motor principal y el respaldo gratuito no respondieron). Podés seguir conversando con normalidad o reintentar en unos segundos.'
+        : 'No se pudo generar la imagen en este momento. Podés reintentar en unos segundos o seguir conversando normalmente.',
+    };
+  }
 
-  return {
-    ok: true,
-    fileName,
-    relativePath: `bots/${botSlug}/workspace/${fileName}`,
-    downloadUrl: `/api/files/${encodeURIComponent(botSlug)}/${encodeURIComponent(fileName)}`,
-    mimeType: generatedMime,
-    modelUsed: usedModel,
-    caption:
-      generatedCaption ||
-      (referenceImage
-        ? `Imagen editada a partir de ${referenceImage.fileName} con Nano Banana`
-        : 'Imagen generada con Nano Banana'),
-  };
+  try {
+    const wsDir = path.join(botsDir, botSlug, 'workspace');
+    await fs.mkdir(wsDir, { recursive: true });
+
+    const ext = extFromMime(generatedMime);
+    const stem = sanitizeImageStem(
+      filenameHint ||
+        (referenceImage
+          ? `editada_${referenceImage.fileName}`
+          : usedEngine === 'fallback'
+            ? 'imagen_kubi'
+            : 'imagen_nano_banana')
+    );
+    let fileName = `${stem}${ext}`;
+    for (let n = 2; n < 200; n += 1) {
+      try {
+        await fs.access(path.join(wsDir, fileName));
+        fileName = `${stem}-${n}${ext}`;
+      } catch {
+        break;
+      }
+    }
+
+    await fs.writeFile(path.join(wsDir, fileName), generatedBytes);
+
+    const engineLabel =
+      usedEngine === 'fallback' ? 'Motor Visual Respaldo' : 'Nano Banana';
+
+    return {
+      ok: true,
+      fileName,
+      relativePath: `bots/${botSlug}/workspace/${fileName}`,
+      downloadUrl: `/api/files/${encodeURIComponent(botSlug)}/${encodeURIComponent(fileName)}`,
+      mimeType: generatedMime,
+      modelUsed: usedModel,
+      engine: usedEngine,
+      engineLabel,
+      caption:
+        generatedCaption ||
+        (usedEngine === 'fallback'
+          ? 'Imagen generada con Motor Visual Respaldo'
+          : referenceImage
+            ? `Imagen editada a partir de ${referenceImage.fileName} con Nano Banana`
+            : 'Imagen generada con Nano Banana'),
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'No se pudo guardar la imagen generada en el workspace.',
+    };
+  }
 }

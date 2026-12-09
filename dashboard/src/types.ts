@@ -41,6 +41,7 @@ export type ToyHeadAccessory =
 export interface BotToolPermissions {
   googleSearch?: boolean;
   imageGeneration?: boolean;
+  officeDocuments?: boolean;
   localPc?: boolean;
   webAndYoutube?: boolean;
   disabledConnectors?: string[];
@@ -114,6 +115,17 @@ export interface ChatAttachment {
   relativePath: string;
   summary?: string;
   mimeType?: string;
+  imageEngine?: 'nano-banana' | 'fallback';
+  imageEngineLabel?: string;
+}
+
+export interface ChatThreadSummary {
+  id: string;
+  title: string;
+  preview: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ChatCitation {
@@ -135,7 +147,7 @@ export interface PendingActionCardData {
   title: string;
   summaryLines: string[];
   safetyNote?: string;
-  status: 'pending' | 'executed' | 'cancelled' | 'failed';
+  status: 'pending' | 'executed' | 'cancelled' | 'failed' | 'superseded';
   createdAt: string;
   resolvedAt?: string;
   resultSummary?: string;

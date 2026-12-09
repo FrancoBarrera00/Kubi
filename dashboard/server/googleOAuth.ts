@@ -49,13 +49,53 @@ function cleanupExpiredSessions(): void {
   }
 }
 
+export const EXPECTED_GOOGLE_OAUTH_PORT =
+  (process.env.GOOGLE_OAUTH_EXPECTED_PORT ?? '5173').trim() || '5173';
+
 export function resolveRequestOrigin(req: IncomingMessage): string {
-  const host = req.headers.host || 'localhost:5173';
+  const host = req.headers.host || `localhost:${EXPECTED_GOOGLE_OAUTH_PORT}`;
   const proto =
     typeof req.headers['x-forwarded-proto'] === 'string'
       ? req.headers['x-forwarded-proto'].split(',')[0].trim()
       : 'http';
   return `${proto}://${host}`;
+}
+
+export function checkGoogleOAuthPort(req: IncomingMessage): {
+  ok: boolean;
+  currentPort: string;
+  expectedPort: string;
+  origin: string;
+} {
+  const origin = resolveRequestOrigin(req);
+  try {
+    const parsed = new URL(origin);
+    const isLocal =
+      parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    const currentPort =
+      parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    if (isLocal && currentPort !== EXPECTED_GOOGLE_OAUTH_PORT) {
+      return {
+        ok: false,
+        currentPort,
+        expectedPort: EXPECTED_GOOGLE_OAUTH_PORT,
+        origin,
+      };
+    }
+    return {
+      ok: true,
+      currentPort,
+      expectedPort: EXPECTED_GOOGLE_OAUTH_PORT,
+      origin,
+    };
+  } catch {
+    return {
+      ok: true,
+      currentPort: EXPECTED_GOOGLE_OAUTH_PORT,
+      expectedPort: EXPECTED_GOOGLE_OAUTH_PORT,
+      origin,
+    };
+  }
 }
 
 export function resolveGoogleOAuthClientCreds(

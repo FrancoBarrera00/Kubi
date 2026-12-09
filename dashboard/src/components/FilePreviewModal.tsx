@@ -13,8 +13,9 @@ import {
   Code2,
 } from 'lucide-react';
 import { MarkdownText } from './MarkdownText';
+import { apiFetch, safeDownloadFile } from '../utils/apiClient';
 
-const PREVIEWABLE_EXTENSIONS = new Set(['md', 'csv', 'txt', 'json', 'html']);
+const PREVIEWABLE_EXTENSIONS = new Set(['md', 'csv', 'txt', 'json', 'html', 'xlsx', 'pdf']);
 
 export function getFileExtension(fileName: string): string {
   const idx = fileName.lastIndexOf('.');
@@ -114,19 +115,49 @@ export function FilePreviewModal({
   const [content, setContent] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [htmlViewMode, setHtmlViewMode] = useState<'code' | 'render'>('render');
 
   const ext = useMemo(() => getFileExtension(file.fileName), [file.fileName]);
+  const isPdf = ext === 'pdf';
+  const pdfInlineUrl = useMemo(
+    () => `${file.downloadUrl}${file.downloadUrl.includes('?') ? '&' : '?'}inline=1`,
+    [file.downloadUrl]
+  );
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setDownloadError(null);
     setContent('');
     setCopied(false);
 
-    fetch(`/api/file-preview?path=${encodeURIComponent(file.relativePath)}`, {
+    if (isPdf) {
+      apiFetch(pdfInlineUrl, { method: 'GET', cache: 'no-store' })
+        .then(async (res) => {
+          if (!res.ok) {
+            const data = (await res.json().catch(() => ({}))) as { error?: string };
+            throw new Error(data.error || 'No se pudo cargar la vista previa del PDF.');
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setError(err instanceof Error ? err.message : 'Error cargando el PDF.');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    apiFetch(`/api/file-preview?path=${encodeURIComponent(file.relativePath)}`, {
       cache: 'no-store',
     })
       .then(async (res) => {
@@ -153,7 +184,7 @@ export function FilePreviewModal({
     return () => {
       cancelled = true;
     };
-  }, [file.relativePath]);
+  }, [file.relativePath, isPdf, pdfInlineUrl]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -206,8 +237,23 @@ export function FilePreviewModal({
     window.setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleDownload = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      await safeDownloadFile(file.downloadUrl, file.fileName);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : 'No se pudo descargar el archivo.'
+      );
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   const renderIcon = () => {
-    if (ext === 'csv') return <FileSpreadsheet size={18} />;
+    if (ext === 'csv' || ext === 'xlsx') return <FileSpreadsheet size={18} />;
     if (ext === 'json' || ext === 'html') return <FileCode2 size={18} />;
     return <FileText size={18} />;
   };
@@ -273,26 +319,29 @@ export function FilePreviewModal({
               </div>
             )}
 
+            {!isPdf && (
+              <button
+                type="button"
+                className={`kubo-preview-btn ${copied ? 'is-copied' : ''}`}
+                onClick={() => void handleCopy()}
+                disabled={loading || !content}
+                title="Copiar contenido al portapapeles"
+              >
+                {copied ? <Check size={13} /> : <Copy size={13} />}
+                <span>{copied ? 'Copiado' : 'Copiar contenido'}</span>
+              </button>
+            )}
+
             <button
               type="button"
-              className={`kubo-preview-btn ${copied ? 'is-copied' : ''}`}
-              onClick={() => void handleCopy()}
-              disabled={loading || !content}
-              title="Copiar contenido al portapapeles"
-            >
-              {copied ? <Check size={13} /> : <Copy size={13} />}
-              <span>{copied ? 'Copiado' : 'Copiar contenido'}</span>
-            </button>
-
-            <a
-              href={file.downloadUrl}
-              download={file.fileName}
               className="kubo-preview-btn primary"
+              onClick={() => void handleDownload()}
+              disabled={downloading}
               title="Descargar archivo"
             >
-              <Download size={13} />
-              <span>Descargar</span>
-            </a>
+              {downloading ? <Loader2 size={13} className="spin" /> : <Download size={13} />}
+              <span>{downloading ? 'Descargando...' : 'Descargar'}</span>
+            </button>
 
             <button
               type="button"
@@ -317,6 +366,11 @@ export function FilePreviewModal({
         </header>
 
         <div className="kubo-preview-body">
+          {downloadError && (
+            <div className="kubo-preview-download-error" role="alert">
+              {downloadError}
+            </div>
+          )}
           {loading ? (
             <div className="kubo-preview-state">
               <Loader2 size={20} className="spin" />
@@ -326,6 +380,12 @@ export function FilePreviewModal({
             <div className="kubo-preview-state is-error">
               <p>{error}</p>
             </div>
+          ) : isPdf ? (
+            <iframe
+              className="kubo-preview-pdf-frame"
+              title={`Vista previa PDF: ${file.fileName}`}
+              src={pdfInlineUrl}
+            />
           ) : !content.trim() ? (
             <div className="kubo-preview-state">
               <span>El archivo está vacío.</span>

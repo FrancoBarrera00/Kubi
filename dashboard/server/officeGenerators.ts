@@ -47,7 +47,10 @@ function sanitizeOfficeFileName(raw: string, forcedExt: string): string {
   const base = path.basename(String(raw ?? '').replace(/\\/g, '/'));
   let clean = base
     .normalize('NFC')
-    .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '')
+    .replace(/[\u2012\u2013\u2014\u2015]/g, '-')
+    .replace(/[\u2018\u2019\u201C\u201D\u00AB\u00BB]/g, '')
+    .replace(/[^\u0020-\u00FF]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f<>:"/\\|?*]/g, '')
     .replace(/\.\.+/g, '.')
     .replace(/\s+/g, '_')
     .replace(/^[.\-_]+/, '')

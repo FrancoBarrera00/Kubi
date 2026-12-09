@@ -40,22 +40,37 @@ import {
   Globe,
   ShieldAlert,
   ExternalLink,
+  History,
+  MessageSquarePlus,
 } from 'lucide-react';
 import {
   STATE_META,
   type BotInfo,
   type ChatAttachment,
   type ChatMessage,
+  type ChatThreadSummary,
   type PendingActionCardData,
   type ReadyFile,
   type TeamConfig,
   type UserUploadMeta,
 } from '../types';
 import {
+  GEMINI_MODEL_OPTIONS,
   buildGeminiHeaders,
   formatModelBadgeLabel,
   formatModelDisplayName,
+  getGeminiModelOption,
+  getStoredGeminiKey,
+  getStoredGeminiModel,
+  getStoredQuotaSaver,
+  saveStoredGeminiConfig,
+  saveStoredQuotaSaver,
 } from '../utils/geminiStorage';
+import {
+  apiFetch,
+  copyImageUrlToClipboard,
+  safeDownloadFile,
+} from '../utils/apiClient';
 import {
   contrastTextForHex,
   getReadableAccentColor,
@@ -107,6 +122,8 @@ interface ChatPanelProps {
   sidebarOpen?: boolean;
   theme?: ThemeMode;
   apiKeyConfigured: boolean;
+  currentModel?: string;
+  onModelConfigChanged?: (nextModel: string) => void;
   onToggleSidebar?: () => void;
   onOpenFiles?: () => void;
   onOpenMemory?: () => void;
@@ -625,6 +642,8 @@ export function ChatPanel({
   activeDrawerTab = null,
   theme = 'dark',
   apiKeyConfigured,
+  currentModel,
+  onModelConfigChanged,
   onOpenFiles,
   onOpenMemory,
   onOpenApiKey,
@@ -633,6 +652,18 @@ export function ChatPanel({
   onPreviewFile,
 }: ChatPanelProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [savedThreads, setSavedThreads] = useState<ChatThreadSummary[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [busyThreadId, setBusyThreadId] = useState<string | null>(null);
+  const [confirmDeleteThreadId, setConfirmDeleteThreadId] = useState<string | null>(null);
+  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
+  const [quickModel, setQuickModel] = useState<string>(
+    () => currentModel || getStoredGeminiModel()
+  );
+  const [quickQuotaSaver, setQuickQuotaSaver] = useState<boolean>(() => getStoredQuotaSaver());
+  const [savingQuickModel, setSavingQuickModel] = useState(false);
+  const [copiedImageUrl, setCopiedImageUrl] = useState<string | null>(null);
+  const [downloadingUrl, setDownloadingUrl] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [streamingStarted, setStreamingStarted] = useState(false);
@@ -676,6 +707,8 @@ export function ChatPanel({
   const chatRootRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const clearWrapRef = useRef<HTMLDivElement | null>(null);
+  const historyWrapRef = useRef<HTMLDivElement | null>(null);
+  const modelPopoverWrapRef = useRef<HTMLDivElement | null>(null);
   const stickerWrapRef = useRef<HTMLDivElement | null>(null);
   const headerActionsWrapRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1066,7 +1099,7 @@ export function ChatPanel({
       setProcessingActionIds((prev) => ({ ...prev, [action.actionId]: true }));
       setError(null);
       try {
-        const res = await fetch('/api/chat/confirm-action', {
+        const res = await apiFetch('/api/chat/confirm-action', {
           method: 'POST',
           headers: buildGeminiHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
@@ -1343,13 +1376,16 @@ export function ChatPanel({
 
   useEffect(() => {
     setConfirmClearOpen(false);
+    setHistoryOpen(false);
+    setConfirmDeleteThreadId(null);
     if (!historyQuery) {
       setMessages([]);
+      setSavedThreads([]);
       return;
     }
     let cancelled = false;
     setError(null);
-    fetch(`/api/chat/history?${historyQuery}`, { cache: 'no-store' })
+    apiFetch(`/api/chat/history?${historyQuery}`, { cache: 'no-store' })
       .then((res) => res.json())
       .then((data: { messages?: ChatMessage[] }) => {
         if (!cancelled) setMessages(Array.isArray(data.messages) ? data.messages : []);
@@ -1357,13 +1393,36 @@ export function ChatPanel({
       .catch(() => {
         if (!cancelled) setMessages([]);
       });
+    apiFetch(`/api/chat/threads?${historyQuery}`, { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((data: { threads?: ChatThreadSummary[] }) => {
+        if (!cancelled) setSavedThreads(Array.isArray(data.threads) ? data.threads : []);
+      })
+      .catch(() => {
+        if (!cancelled) setSavedThreads([]);
+      });
     return () => {
       cancelled = true;
     };
   }, [historyQuery]);
 
   useEffect(() => {
-    if (!confirmClearOpen && !stickerPickerOpen && !headerActionsOpen) return;
+    if (currentModel) {
+      setQuickModel(currentModel);
+    }
+    setQuickQuotaSaver(getStoredQuotaSaver());
+  }, [currentModel]);
+
+  useEffect(() => {
+    if (
+      !confirmClearOpen &&
+      !stickerPickerOpen &&
+      !headerActionsOpen &&
+      !historyOpen &&
+      !modelPopoverOpen
+    ) {
+      return;
+    }
     const handleOutside = (ev: MouseEvent) => {
       if (
         confirmClearOpen &&
@@ -1371,6 +1430,21 @@ export function ChatPanel({
         !clearWrapRef.current.contains(ev.target as Node)
       ) {
         setConfirmClearOpen(false);
+      }
+      if (
+        historyOpen &&
+        historyWrapRef.current &&
+        !historyWrapRef.current.contains(ev.target as Node)
+      ) {
+        setHistoryOpen(false);
+        setConfirmDeleteThreadId(null);
+      }
+      if (
+        modelPopoverOpen &&
+        modelPopoverWrapRef.current &&
+        !modelPopoverWrapRef.current.contains(ev.target as Node)
+      ) {
+        setModelPopoverOpen(false);
       }
       if (
         stickerPickerOpen &&
@@ -1390,6 +1464,9 @@ export function ChatPanel({
     const handleEsc = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         setConfirmClearOpen(false);
+        setHistoryOpen(false);
+        setConfirmDeleteThreadId(null);
+        setModelPopoverOpen(false);
         setStickerPickerOpen(false);
         setHeaderActionsOpen(false);
       }
@@ -1400,7 +1477,7 @@ export function ChatPanel({
       document.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [confirmClearOpen, stickerPickerOpen, headerActionsOpen]);
+  }, [confirmClearOpen, stickerPickerOpen, headerActionsOpen, historyOpen, modelPopoverOpen]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -1412,6 +1489,116 @@ export function ChatPanel({
     el.style.height = '0px';
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 26), 156)}px`;
   }, [input]);
+
+  const handleNewThread = async () => {
+    if (clearing || sending) return;
+    if (messages.length === 0) return;
+    const payload =
+      mode === 'team'
+        ? { teamId: effectiveTeamId }
+        : bot
+          ? { bot: bot.slug }
+          : null;
+    if (!payload) return;
+
+    setClearing(true);
+    setError(null);
+    try {
+      const res = await apiFetch('/api/chat/threads/new', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        threads?: ChatThreadSummary[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'No se pudo archivar la charla actual.');
+      }
+      setMessages([]);
+      if (Array.isArray(data.threads)) {
+        setSavedThreads(data.threads);
+      }
+      setHistoryOpen(false);
+      setConfirmClearOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al iniciar una nueva charla.');
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const handleLoadThread = async (threadId: string) => {
+    if (busyThreadId || sending) return;
+    const payload =
+      mode === 'team'
+        ? { teamId: effectiveTeamId, threadId }
+        : bot
+          ? { bot: bot.slug, threadId }
+          : null;
+    if (!payload) return;
+
+    setBusyThreadId(threadId);
+    setError(null);
+    try {
+      const res = await apiFetch('/api/chat/threads/load', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        messages?: ChatMessage[];
+        threads?: ChatThreadSummary[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'No se pudo recuperar el hilo.');
+      }
+      setMessages(Array.isArray(data.messages) ? data.messages : []);
+      if (Array.isArray(data.threads)) {
+        setSavedThreads(data.threads);
+      }
+      setHistoryOpen(false);
+      setConfirmDeleteThreadId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al recuperar el hilo.');
+    } finally {
+      setBusyThreadId(null);
+    }
+  };
+
+  const handleDeleteThread = async (threadId: string) => {
+    if (busyThreadId || !historyQuery) return;
+    setBusyThreadId(threadId);
+    setError(null);
+    try {
+      const res = await apiFetch(
+        `/api/chat/threads/${encodeURIComponent(threadId)}?${historyQuery}`,
+        { method: 'DELETE', cache: 'no-store' }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        threads?: ChatThreadSummary[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'No se pudo eliminar el hilo guardado.');
+      }
+      if (Array.isArray(data.threads)) {
+        setSavedThreads(data.threads);
+      } else {
+        setSavedThreads((prev) => prev.filter((t) => t.id !== threadId));
+      }
+      setConfirmDeleteThreadId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al eliminar el hilo.');
+    } finally {
+      setBusyThreadId(null);
+    }
+  };
 
   const handleClear = async () => {
     if (clearing) return;
@@ -1426,16 +1613,74 @@ export function ChatPanel({
     setClearing(true);
     setError(null);
     try {
-      const res = await fetch(endpoint, { method: 'DELETE', cache: 'no-store' });
+      const res = await apiFetch(endpoint, { method: 'DELETE', cache: 'no-store' });
       if (!res.ok) {
         throw new Error('No se pudo borrar el historial de conversación.');
       }
       setMessages([]);
       setConfirmClearOpen(false);
+      setHistoryOpen(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al borrar el chat.');
     } finally {
       setClearing(false);
+    }
+  };
+
+  const persistQuickModelConfig = async (nextModel: string, nextQuotaSaver: boolean) => {
+    setQuickModel(nextModel);
+    setQuickQuotaSaver(nextQuotaSaver);
+    saveStoredGeminiConfig(getStoredGeminiKey(), nextModel, nextQuotaSaver);
+    saveStoredQuotaSaver(nextQuotaSaver);
+    onModelConfigChanged?.(nextModel);
+    setSavingQuickModel(true);
+    try {
+      await apiFetch('/api/config/key', {
+        method: 'POST',
+        headers: buildGeminiHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          model: nextModel,
+          quotaSaver: nextQuotaSaver,
+        }),
+      });
+    } catch {
+      // Ya quedó persistido en localStorage y los headers x-gemini-* se envían en cada turno
+    } finally {
+      setSavingQuickModel(false);
+    }
+  };
+
+  const handleSafeDownload = async (downloadUrl: string, fileName: string) => {
+    if (downloadingUrl === downloadUrl) return;
+    setDownloadingUrl(downloadUrl);
+    setError(null);
+    try {
+      await safeDownloadFile(downloadUrl, fileName);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : `No se pudo descargar "${fileName}".`
+      );
+    } finally {
+      setDownloadingUrl(null);
+    }
+  };
+
+  const handleCopyImage = async (downloadUrl: string) => {
+    setError(null);
+    try {
+      await copyImageUrlToClipboard(`${downloadUrl}?inline=1`);
+      setCopiedImageUrl(downloadUrl);
+      window.setTimeout(() => {
+        setCopiedImageUrl((cur) => (cur === downloadUrl ? null : cur));
+      }, 2600);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo copiar la imagen al portapapeles.'
+      );
     }
   };
 
@@ -1483,8 +1728,25 @@ export function ChatPanel({
           dataBase64: await readFileAsBase64(p.file),
         }))
       );
+      const applySuperseded = (list: ChatMessage[], supersededIds?: string[]): ChatMessage[] => {
+        if (!Array.isArray(supersededIds) || supersededIds.length === 0) return list;
+        const supSet = new Set(supersededIds);
+        return list.map((m) =>
+          m.pendingAction && supSet.has(m.pendingAction.actionId)
+            ? {
+                ...m,
+                pendingAction: {
+                  ...m.pendingAction,
+                  status: 'superseded',
+                  resultSummary: 'Reemplazada por una nueva acción.',
+                },
+              }
+            : m
+        );
+      };
+
       if (mode === 'team') {
-        const res = await fetch('/api/team-chat', {
+        const res = await apiFetch('/api/team-chat', {
           method: 'POST',
           headers: buildGeminiHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
@@ -1495,11 +1757,15 @@ export function ChatPanel({
         });
         const data = (await res.json()) as {
           messages?: ChatMessage[];
+          supersededActionIds?: string[];
           error?: string;
         };
         if (!res.ok) throw new Error(data.error || 'Error en el chat de equipo.');
         if (Array.isArray(data.messages)) {
-          setMessages((prev) => [...prev, ...data.messages!]);
+          setMessages((prev) => [
+            ...applySuperseded(prev, data.supersededActionIds),
+            ...data.messages!,
+          ]);
           const hasDeliverable = data.messages.some(
             (m) =>
               (m.attachments && m.attachments.length > 0) ||
@@ -1513,7 +1779,7 @@ export function ChatPanel({
         let streamBubbleCreated = false;
         let receivedDone = false;
 
-        const res = await fetch('/api/chat', {
+        const res = await apiFetch('/api/chat', {
           method: 'POST',
           headers: buildGeminiHeaders({
             'Content-Type': 'application/json',
@@ -1580,12 +1846,16 @@ export function ChatPanel({
             } else if (eventName === 'done') {
               receivedDone = true;
               const finalMsg = parsed.message as ChatMessage | undefined;
+              const supIds = Array.isArray(parsed.supersededActionIds)
+                ? (parsed.supersededActionIds as string[])
+                : undefined;
               if (finalMsg) {
-                setMessages((prev) =>
-                  streamBubbleCreated
-                    ? prev.map((m) => (m.id === streamMsgId ? finalMsg : m))
-                    : [...prev, finalMsg]
-                );
+                setMessages((prev) => {
+                  const updatedPrev = applySuperseded(prev, supIds);
+                  return streamBubbleCreated
+                    ? updatedPrev.map((m) => (m.id === streamMsgId ? finalMsg : m))
+                    : [...updatedPrev, finalMsg];
+                });
                 const hasDeliverable =
                   (finalMsg.attachments && finalMsg.attachments.length > 0) ||
                   finalMsg.toolsUsed?.some((t) =>
@@ -1643,10 +1913,14 @@ export function ChatPanel({
         } else {
           const data = (await res.json()) as {
             message?: ChatMessage;
+            supersededActionIds?: string[];
             error?: string;
           };
           if (data.message) {
-            setMessages((prev) => [...prev, data.message!]);
+            setMessages((prev) => [
+              ...applySuperseded(prev, data.supersededActionIds),
+              data.message!,
+            ]);
             const hasDeliverable =
               (data.message.attachments && data.message.attachments.length > 0) ||
               data.message.toolsUsed?.some((t) =>
@@ -2203,55 +2477,152 @@ export function ChatPanel({
             <button
               type="button"
               className="fb-header-btn kubo-compact-btn kubo-new-chat-btn"
-              onClick={() => void handleClear()}
+              onClick={() => void handleNewThread()}
               disabled={messages.length === 0 || sending || clearing}
-              title="Nueva charla limpia (conserva memoria.md y archivos)"
+              title="Archiva la charla actual en el historial y abre un hilo nuevo"
               aria-label="Nueva charla"
             >
-              <RotateCcw size={12} />
+              <MessageSquarePlus size={12} />
               <span>Nueva charla</span>
             </button>
 
-            <div className="kubo-clear-wrap" ref={clearWrapRef}>
+            <div className="kubo-history-wrap" ref={historyWrapRef}>
               <button
                 type="button"
-                className={`fb-header-icon-btn kubo-compact-icon-btn ${
-                  confirmClearOpen ? 'active-danger' : ''
-                }`}
-                onClick={() => setConfirmClearOpen((prev) => !prev)}
-                disabled={messages.length === 0 || sending || clearing}
-                title="Borrar conversación"
-                aria-label="Borrar conversación"
-                aria-expanded={confirmClearOpen}
+                className={`fb-header-btn kubo-compact-btn ${historyOpen ? 'active' : ''}`}
+                onClick={() => {
+                  setHistoryOpen((prev) => !prev);
+                  setConfirmDeleteThreadId(null);
+                  setConfirmClearOpen(false);
+                }}
+                disabled={sending}
+                title="Ver historial de charlas guardadas"
+                aria-label="Historial de charlas"
+                aria-expanded={historyOpen}
               >
-                <Trash2 size={13} />
+                <History size={12} />
+                <span>Historial</span>
+                {savedThreads.length > 0 && (
+                  <span className="kubo-history-count">{savedThreads.length}</span>
+                )}
               </button>
 
-              {confirmClearOpen && (
+              {historyOpen && (
                 <div
-                  className="kubo-clear-popover"
+                  className="kubo-history-popover"
                   role="dialog"
-                  aria-label="Confirmar borrado de chat"
+                  aria-label="Historial de charlas guardadas"
                 >
-                  <span className="kubo-clear-popover-text">¿Borrar este chat?</span>
-                  <div className="kubo-clear-popover-actions">
-                    <button
-                      type="button"
-                      className="kubo-clear-cancel-btn"
-                      onClick={() => setConfirmClearOpen(false)}
-                      disabled={clearing}
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      type="button"
-                      className="kubo-clear-confirm-btn"
-                      onClick={() => void handleClear()}
-                      disabled={clearing}
-                    >
-                      {clearing ? 'Borrando...' : 'Borrar'}
-                    </button>
+                  <div className="kubo-history-popover-head">
+                    <strong>Historial de charlas</strong>
+                    <span>
+                      {savedThreads.length}{' '}
+                      {savedThreads.length === 1 ? 'guardada' : 'guardadas'}
+                    </span>
                   </div>
+
+                  {savedThreads.length === 0 ? (
+                    <p className="kubo-history-empty">
+                      Todavía no hay hilos archivados. Al tocar <strong>Nueva charla</strong>, tu conversación actual se guarda acá.
+                    </p>
+                  ) : (
+                    <div className="kubo-history-list">
+                      {savedThreads.map((thr) => {
+                        const isConfirming = confirmDeleteThreadId === thr.id;
+                        const isBusy = busyThreadId === thr.id;
+                        return (
+                          <div key={thr.id} className="kubo-history-item">
+                            <button
+                              type="button"
+                              className="kubo-history-item-main"
+                              onClick={() => void handleLoadThread(thr.id)}
+                              disabled={Boolean(busyThreadId)}
+                              title="Retomar esta charla"
+                            >
+                              <span className="kubo-history-item-title">{thr.title}</span>
+                              <span className="kubo-history-item-meta">
+                                {thr.messageCount} msgs ·{' '}
+                                {new Date(thr.updatedAt).toLocaleDateString('es-AR', {
+                                  day: '2-digit',
+                                  month: 'short',
+                                })}
+                              </span>
+                            </button>
+
+                            {isConfirming ? (
+                              <div className="kubo-history-confirm-inline">
+                                <button
+                                  type="button"
+                                  className="kubo-clear-confirm-btn"
+                                  onClick={() => void handleDeleteThread(thr.id)}
+                                  disabled={isBusy}
+                                >
+                                  {isBusy ? '...' : 'Borrar'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="kubo-clear-cancel-btn"
+                                  onClick={() => setConfirmDeleteThreadId(null)}
+                                  disabled={isBusy}
+                                >
+                                  No
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className="kubo-history-del-btn"
+                                onClick={() => setConfirmDeleteThreadId(thr.id)}
+                                disabled={Boolean(busyThreadId)}
+                                title="Eliminar hilo guardado"
+                                aria-label={`Eliminar hilo ${thr.title}`}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {messages.length > 0 && (
+                    <div className="kubo-history-footer" ref={clearWrapRef}>
+                      {confirmClearOpen ? (
+                        <div className="kubo-history-clear-confirm">
+                          <span>¿Vaciar hilo actual sin guardar?</span>
+                          <div className="kubo-clear-popover-actions">
+                            <button
+                              type="button"
+                              className="kubo-clear-cancel-btn"
+                              onClick={() => setConfirmClearOpen(false)}
+                              disabled={clearing}
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              className="kubo-clear-confirm-btn"
+                              onClick={() => void handleClear()}
+                              disabled={clearing}
+                            >
+                              {clearing ? 'Borrando...' : 'Vaciar'}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="kubo-history-clear-trigger"
+                          onClick={() => setConfirmClearOpen(true)}
+                          disabled={clearing}
+                        >
+                          <Trash2 size={11} />
+                          <span>Vaciar hilo actual sin archivar</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -2434,9 +2805,11 @@ export function ChatPanel({
                                 ? 'Requiere tu confirmación'
                                 : msg.pendingAction.status === 'executed'
                                   ? 'Confirmado y ejecutado'
-                                  : msg.pendingAction.status === 'cancelled'
-                                    ? 'Cancelado'
-                                    : 'No ejecutado'}
+                                  : msg.pendingAction.status === 'superseded'
+                                    ? 'Reemplazada'
+                                    : msg.pendingAction.status === 'cancelled'
+                                      ? 'Cancelado'
+                                      : 'No ejecutado'}
                             </span>
                           </div>
 
@@ -2525,6 +2898,18 @@ export function ChatPanel({
                             const isImageFile = ['PNG', 'JPG', 'JPEG', 'WEBP'].includes(ext);
 
                             if (isImageFile) {
+                              const engineLabel =
+                                att.imageEngineLabel ||
+                                (att.imageEngine === 'fallback' ||
+                                /motor visual respaldo|respaldo/i.test(att.summary ?? '')
+                                  ? 'Motor Visual Respaldo'
+                                  : 'Nano Banana');
+                              const isFallbackEngine =
+                                att.imageEngine === 'fallback' ||
+                                engineLabel === 'Motor Visual Respaldo';
+                              const isCopiedImg = copiedImageUrl === att.downloadUrl;
+                              const isDownloadingImg = downloadingUrl === att.downloadUrl;
+
                               return (
                                 <div key={att.downloadUrl} className="kubo-image-deliverable-card">
                                   <div className="kubo-image-deliverable-frame">
@@ -2536,18 +2921,48 @@ export function ChatPanel({
                                   </div>
                                   <div className="kubo-image-deliverable-bar">
                                     <div className="fb-attachment-texts">
-                                      <strong>{att.fileName}</strong>
-                                      <span>{att.summary || 'Imagen generada con Nano Banana'}</span>
+                                      <div className="fb-attachment-name-row">
+                                        <strong>{att.fileName}</strong>
+                                        <span
+                                          className={`kubo-image-engine-badge ${
+                                            isFallbackEngine ? 'is-fallback' : 'is-primary'
+                                          }`}
+                                          title={`Motor de generación: ${engineLabel}`}
+                                        >
+                                          {engineLabel}
+                                        </span>
+                                      </div>
+                                      <span>{att.summary || `Imagen generada con ${engineLabel}`}</span>
                                     </div>
                                     <div className="fb-attachment-actions">
-                                      <a
-                                        href={att.downloadUrl}
-                                        download={att.fileName}
-                                        className="fb-download-btn"
+                                      <button
+                                        type="button"
+                                        className={`fb-copy-img-btn ${isCopiedImg ? 'is-copied' : ''}`}
+                                        onClick={() => void handleCopyImage(att.downloadUrl)}
+                                        title="Copiar imagen al portapapeles (Ctrl + V)"
                                       >
-                                        <Download size={13} />
-                                        <span>Descargar</span>
-                                      </a>
+                                        {isCopiedImg ? <Check size={13} /> : <Copy size={13} />}
+                                        <span>
+                                          {isCopiedImg
+                                            ? '¡Copiada! Pegala con Ctrl + V'
+                                            : 'Copiar imagen'}
+                                        </span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="fb-download-btn"
+                                        onClick={() =>
+                                          void handleSafeDownload(att.downloadUrl, att.fileName)
+                                        }
+                                        disabled={isDownloadingImg}
+                                      >
+                                        {isDownloadingImg ? (
+                                          <Loader2 size={13} className="spin" />
+                                        ) : (
+                                          <Download size={13} />
+                                        )}
+                                        <span>{isDownloadingImg ? 'Bajando...' : 'Descargar'}</span>
+                                      </button>
                                       <button
                                         type="button"
                                         className="fb-folder-btn"
@@ -2564,6 +2979,7 @@ export function ChatPanel({
                             }
 
                             const fmt = getFileFormatMeta(att.fileName);
+                            const isDownloadingDoc = downloadingUrl === att.downloadUrl;
 
                             return (
                               <div
@@ -2616,14 +3032,21 @@ export function ChatPanel({
                                       <Eye size={14} />
                                     </button>
                                   )}
-                                  <a
-                                    href={att.downloadUrl}
-                                    download={att.fileName}
+                                  <button
+                                    type="button"
                                     className="fb-download-btn"
+                                    onClick={() =>
+                                      void handleSafeDownload(att.downloadUrl, att.fileName)
+                                    }
+                                    disabled={isDownloadingDoc}
                                   >
-                                    <Download size={13} />
-                                    <span>Descargar</span>
-                                  </a>
+                                    {isDownloadingDoc ? (
+                                      <Loader2 size={13} className="spin" />
+                                    ) : (
+                                      <Download size={13} />
+                                    )}
+                                    <span>{isDownloadingDoc ? 'Bajando...' : 'Descargar'}</span>
+                                  </button>
                                   <button
                                     type="button"
                                     className="fb-folder-btn"
@@ -2980,28 +3403,103 @@ export function ChatPanel({
             )}
           </form>
         </div>
-        {(messages.length === 0 || lastAssistantModelMeta) && (
-          <div className="fb-composer-hint kubo-composer-footer">
-            {messages.length === 0 ? (
+        <div className="fb-composer-hint kubo-composer-footer">
+          {messages.length === 0 ? (
+            <span>
+              Enter para enviar · Shift+Enter nueva línea · Ctrl+K comandos
+              {mode === 'team' ? ' · @ mencionar' : ''}
+            </span>
+          ) : (
+            <span />
+          )}
+
+          <div className="kubo-model-quick-wrap" ref={modelPopoverWrapRef}>
+            <button
+              type="button"
+              className={`kubo-chat-model-whisper kubo-model-quick-trigger ${
+                quickQuotaSaver ? 'is-saver' : ''
+              } ${modelPopoverOpen ? 'is-open' : ''}`}
+              onClick={() => setModelPopoverOpen((v) => !v)}
+              aria-haspopup="dialog"
+              aria-expanded={modelPopoverOpen}
+              title={
+                lastAssistantModelMeta
+                  ? `${lastAssistantModelMeta.title} · Clic para cambiar modelo o Modo Ahorro`
+                  : `Modelo activo: ${formatModelDisplayName(quickModel)} · Clic para cambiar en 1 clic`
+              }
+            >
               <span>
-                Enter para enviar · Shift+Enter nueva línea · Ctrl+K comandos
-                {mode === 'team' ? ' · @ mencionar' : ''}
+                {formatModelBadgeLabel(
+                  quickModel,
+                  quickQuotaSaver ? 'saver' : 'fixed'
+                )}
               </span>
-            ) : (
-              <span />
-            )}
-            {lastAssistantModelMeta && (
-              <span
-                className={`kubo-chat-model-whisper ${
-                  lastAssistantModelMeta.routingMode === 'saver' ? 'is-saver' : ''
-                }`}
-                title={lastAssistantModelMeta.title}
+              <ChevronDown
+                size={11}
+                className={`kubo-model-quick-chevron ${modelPopoverOpen ? 'is-open' : ''}`}
+              />
+            </button>
+
+            {modelPopoverOpen && (
+              <div
+                className="kubo-model-quick-popover"
+                role="dialog"
+                aria-label="Selector rápido de modelo y Modo Ahorro"
               >
-                {lastAssistantModelMeta.badge}
-              </span>
+                <div className="kubo-model-quick-head">
+                  <strong>Motor Gemini</strong>
+                  {savingQuickModel && <Loader2 size={11} className="spin" />}
+                </div>
+
+                <label className="kubo-model-quick-saver-row">
+                  <span className="kubo-model-quick-saver-texts">
+                    <strong>⚡ Modo Ahorro</strong>
+                    <span>Respeta tu modelo techo y ahorra cuota</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={quickQuotaSaver}
+                    onChange={(e) =>
+                      void persistQuickModelConfig(quickModel, e.target.checked)
+                    }
+                  />
+                </label>
+
+                <div className="kubo-model-quick-list" role="listbox" aria-label="Elegir modelo">
+                  {GEMINI_MODEL_OPTIONS.map((opt) => {
+                    const isSelected = getGeminiModelOption(quickModel).id === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        className={`kubo-model-quick-option ${isSelected ? 'is-selected' : ''}`}
+                        onClick={() => {
+                          void persistQuickModelConfig(opt.id, quickQuotaSaver);
+                          setModelPopoverOpen(false);
+                        }}
+                      >
+                        <span
+                          className="kubo-model-dot"
+                          style={{ backgroundColor: opt.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="kubo-model-quick-opt-name">{opt.shortName}</span>
+                        <span className={`kubo-model-badge tone-${opt.badgeTone}`}>
+                          {opt.badge}
+                        </span>
+                        <span className="kubo-model-quick-opt-check" aria-hidden="true">
+                          {isSelected ? <Check size={12} /> : null}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             )}
           </div>
-        )}
+        </div>
       </div>
     </div>
   );

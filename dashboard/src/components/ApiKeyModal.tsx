@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { PublicConnectorStatus } from '../types';
 import { ConnectorIcon, getConnectorShortName } from './ConnectorIcon';
+import { apiFetch } from '../utils/apiClient';
 import {
   DEFAULT_GEMINI_MODEL,
   GEMINI_MODEL_OPTIONS,
@@ -412,7 +413,7 @@ export function ApiKeyModal({
     try {
       const trimmedKey = apiKey.trim();
       const selectedModel = model || DEFAULT_GEMINI_MODEL;
-      const res = await fetch('/api/config/test', {
+      const res = await apiFetch('/api/config/test', {
         method: 'POST',
         headers: buildGeminiHeaders({
           'Content-Type': 'application/json',
@@ -497,7 +498,7 @@ export function ApiKeyModal({
     setError(null);
     try {
       saveStoredGeminiConfig(trimmedKey, selectedModel, quotaSaver);
-      const res = await fetch('/api/config/key', {
+      const res = await apiFetch('/api/config/key', {
         method: 'POST',
         headers: buildGeminiHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -563,6 +564,20 @@ export function ApiKeyModal({
   };
 
   const handleStartGoogleOAuth = async (c: PublicConnectorStatus) => {
+    const isLocalHost =
+      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    const currentPort = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
+    if (isLocalHost && currentPort !== '5173') {
+      setConnectorNotices((prev) => ({
+        ...prev,
+        [c.id]: {
+          ok: false,
+          message: `Kubi está abierto en el puerto ${currentPort} en lugar del 5173. Liberá el puerto 5173 y reiniciá Kubi en http://localhost:5173 antes de conectar Google OAuth para evitar el error redirect_uri_mismatch.`,
+        },
+      }));
+      return;
+    }
+
     const d = drafts[c.id] ?? createDraftFromStatus(c);
     setBusyConnectorId(c.id);
     setConnectorNotices((prev) => {
@@ -571,7 +586,7 @@ export function ApiKeyModal({
       return copy;
     });
     try {
-      const res = await fetch('/api/connectors/google-workspace/oauth/start', {
+      const res = await apiFetch('/api/connectors/google-workspace/oauth/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

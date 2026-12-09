@@ -1228,6 +1228,15 @@ function botsLiveApiPlugin(): Plugin {
     name: 'bots-live-api',
     configureServer(server) {
       server.middlewares.use(middleware);
+      server.httpServer?.once('listening', () => {
+        const addr = server.httpServer?.address();
+        if (addr && typeof addr === 'object' && addr.port !== 5173) {
+          console.warn(
+            `\n[Kubi] AVISO: El puerto 5173 estaba ocupado y Vite arrancó en http://localhost:${addr.port}. ` +
+              `Si vas a usar Google OAuth, liberá el puerto 5173 y reiniciá Kubi para evitar redirect_uri_mismatch.\n`
+          );
+        }
+      });
     },
     configurePreviewServer(server) {
       server.middlewares.use(middleware);

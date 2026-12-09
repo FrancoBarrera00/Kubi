@@ -12,8 +12,10 @@ import {
   Image as ImageIcon,
   Monitor,
   Play,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { ConnectorIcon, getConnectorShortName } from './ConnectorIcon';
+import { apiFetch } from '../utils/apiClient';
 import type {
   BotInfo,
   BotToolPermissions,
@@ -151,6 +153,7 @@ export function CreateBotModal({
   const [toolPermissions, setToolPermissions] = useState<BotToolPermissions>(() => ({
     googleSearch: initial?.toolPermissions?.googleSearch !== false,
     imageGeneration: initial?.toolPermissions?.imageGeneration !== false,
+    officeDocuments: initial?.toolPermissions?.officeDocuments !== false,
     localPc: initial?.toolPermissions?.localPc !== false,
     webAndYoutube: initial?.toolPermissions?.webAndYoutube !== false,
     disabledConnectors: initial?.toolPermissions?.disabledConnectors ?? [],
@@ -232,7 +235,7 @@ export function CreateBotModal({
     setRoleNotice(null);
     setError(null);
     try {
-      const res = await fetch('/api/bots/enhance-role', {
+      const res = await apiFetch('/api/bots/enhance-role', {
         method: 'POST',
         headers: buildGeminiHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -320,7 +323,7 @@ export function CreateBotModal({
       const resolvedBodyType = bodyType || fallbackRecipe?.bodyType;
       const resolvedFaceStyle = faceStyle || fallbackRecipe?.faceStyle;
       const resolvedHeadAccessory = headAccessory || fallbackRecipe?.headAccessory;
-      const res = await fetch(
+      const res = await apiFetch(
         isEdit && initial ? `/api/bots/${encodeURIComponent(initial.slug)}` : '/api/bots',
         {
           method: isEdit ? 'PUT' : 'POST',
@@ -703,12 +706,34 @@ export function CreateBotModal({
 
                     <label className="kubo-perm-toggle-row">
                       <span className="kubo-perm-row-left">
+                        <span className="kubo-app-icon-badge is-compact" style={{ background: 'rgba(99, 102, 241, 0.16)', color: '#4F46E5' }}>
+                          <FileSpreadsheet size={13} />
+                        </span>
+                        <span className="kubo-perm-texts">
+                          <strong>Crear documentos (Excel, Word, PowerPoint, PDF)</strong>
+                          <span>Planillas, informes y entregables en el workspace</span>
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={toolPermissions.officeDocuments !== false}
+                        onChange={(e) =>
+                          setToolPermissions((prev) => ({
+                            ...prev,
+                            officeDocuments: e.target.checked,
+                          }))
+                        }
+                      />
+                    </label>
+
+                    <label className="kubo-perm-toggle-row">
+                      <span className="kubo-perm-row-left">
                         <span className="kubo-app-icon-badge is-compact" style={{ background: 'rgba(16, 185, 129, 0.16)', color: '#059669' }}>
                           <Monitor size={13} />
                         </span>
                         <span className="kubo-perm-texts">
-                          <strong>PC y Archivos</strong>
-                          <span>Specs, Descargas y orden con confirmación</span>
+                          <strong>PC y Carpetas (acceso a archivos locales)</strong>
+                          <span>Specs, Descargas y orden de carpetas con confirmación</span>
                         </span>
                       </span>
                       <input

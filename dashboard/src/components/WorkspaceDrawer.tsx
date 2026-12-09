@@ -19,6 +19,7 @@ import type { BotInfo, ReadyFile, TeamConfig } from '../types';
 import type { ChatMode } from './LeftNavRail';
 import { BotAvatar, TeamBotAvatar } from './BotAvatar';
 import { isPreviewableFile, type PreviewFileTarget } from './FilePreviewModal';
+import { safeDownloadFile } from '../utils/apiClient';
 import { getFileFormatMeta } from '../utils/fileFormatMeta';
 
 export type DrawerTab = 'files' | 'memory';
@@ -522,15 +523,23 @@ export function WorkspaceDrawer({
                           >
                             {isExpanded ? <EyeOff size={13} /> : <Eye size={13} />}
                           </button>
-                          <a
-                            href={file.downloadUrl}
-                            download={file.fileName}
+                          <button
+                            type="button"
                             className="attach-btn primary"
                             title="Descargar archivo"
+                            onClick={() => {
+                              void safeDownloadFile(file.downloadUrl, file.fileName).catch((err) => {
+                                window.alert(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'No se pudo descargar el archivo.'
+                                );
+                              });
+                            }}
                           >
                             <Download size={12} />
                             <span>Descargar</span>
-                          </a>
+                          </button>
                           <button
                             type="button"
                             className="mini-btn"

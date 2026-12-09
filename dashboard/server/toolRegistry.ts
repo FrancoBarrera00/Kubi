@@ -37,6 +37,7 @@ import {
 export interface BotToolPermissions {
   googleSearch?: boolean;
   imageGeneration?: boolean;
+  officeDocuments?: boolean;
   localPc?: boolean;
   webAndYoutube?: boolean;
   disabledConnectors?: string[];
@@ -51,7 +52,7 @@ export interface PendingActionCardData {
   title: string;
   summaryLines: string[];
   safetyNote?: string;
-  status: 'pending' | 'executed' | 'cancelled' | 'failed';
+  status: 'pending' | 'executed' | 'cancelled' | 'failed' | 'superseded';
   createdAt: string;
   resolvedAt?: string;
   resultSummary?: string;
@@ -78,6 +79,8 @@ export interface UnifiedToolExecutionContext {
     relativePath: string;
     summary?: string;
     mimeType?: string;
+    imageEngine?: 'nano-banana' | 'fallback';
+    imageEngineLabel?: string;
   }) => void;
   onSuggestedConnector: (info: { id: string; name: string }) => void;
   onStatusUpdate: (taskLabel: string, progress: number) => Promise<void>;
@@ -114,6 +117,7 @@ export function normalizeBotToolPermissions(raw: unknown): BotToolPermissions {
     return {
       googleSearch: true,
       imageGeneration: true,
+      officeDocuments: true,
       localPc: true,
       webAndYoutube: true,
       disabledConnectors: [],
@@ -123,6 +127,7 @@ export function normalizeBotToolPermissions(raw: unknown): BotToolPermissions {
   return {
     googleSearch: rec.googleSearch !== false,
     imageGeneration: rec.imageGeneration !== false,
+    officeDocuments: rec.officeDocuments !== false,
     localPc: rec.localPc !== false,
     webAndYoutube: rec.webAndYoutube !== false,
     disabledConnectors: Array.isArray(rec.disabledConnectors)
@@ -201,7 +206,7 @@ export async function updatePendingActionStatus(
   botsDir: string,
   botSlug: string,
   actionId: string,
-  status: 'executed' | 'cancelled' | 'failed',
+  status: 'executed' | 'cancelled' | 'failed' | 'superseded',
   resultSummary?: string,
   resultUrl?: string
 ): Promise<StoredPendingAction | null> {
@@ -218,6 +223,31 @@ export async function updatePendingActionStatus(
   map[actionId] = updated;
   await writePendingActionsMap(botsDir, botSlug, map);
   return updated;
+}
+
+export async function supersedePendingActionsForBot(
+  botsDir: string,
+  botSlug: string,
+  excludeActionId?: string
+): Promise<string[]> {
+  const map = await readPendingActionsMap(botsDir, botSlug);
+  const supersededIds: string[] = [];
+  const resolvedAt = new Date().toISOString();
+  for (const [id, entry] of Object.entries(map)) {
+    if (entry.status === 'pending' && id !== excludeActionId) {
+      map[id] = {
+        ...entry,
+        status: 'superseded',
+        resolvedAt,
+        resultSummary: 'Reemplazada por una nueva acción.',
+      };
+      supersededIds.push(id);
+    }
+  }
+  if (supersededIds.length > 0) {
+    await writePendingActionsMap(botsDir, botSlug, map);
+  }
+  return supersededIds;
 }
 
 // ---------- Construcción Dinámica del Registro de Herramientas ----------
@@ -437,12 +467,12 @@ export function classifyTurnToolIntent(params: {
 
   const needsWebOrYoutube =
     hasRecentToolPrefix(['google_search', 'google_web_search', 'web_fetch', 'youtube_research']) ||
-    /https?:\/\/|www\./i.test(normMsg) ||
+    /https?:\/\/|www\./i.test(combinedNorm) ||
     /\b(?:internet|google|youtube|transcripcion|subtitulos?|cotizacion|dolar|noticias?|tendencias?|nichos?|clima\s+(?:en|de|hoy))\b/i.test(
-      normMsg
+      combinedNorm
     ) ||
-    /\b(?:buscar?|investigar?|averiguar?|precios?\s+(?:de|del|actual)|videos?\s+(?:de|en|sobre))\b/i.test(
-      normMsg
+    /\b(?:buscar?|buscalo|buscala|buscame|investigar?|averiguar?|precios?\s+(?:de|del|actual)|videos?\s+(?:de|en|sobre))\b/i.test(
+      combinedNorm
     );
 
   const needsTasksOrCode =
@@ -648,7 +678,7 @@ export async function buildTurnToolSuite(params: {
   }
 
   // 1b. Suite de Documentos Office (.xlsx, .docx, .pptx) y PDF (.pdf)
-  const officeAllowed = perms.localPc !== false;
+  const officeAllowed = perms.officeDocuments !== false;
   const hasSpecificOffice =
     intent.needsExcel || intent.needsWord || intent.needsPowerPoint || intent.needsPdf;
   const injectAllOffice = !filterByIntent || (!hasSpecificOffice && intent.needsGenericDeliverable);
@@ -1107,33 +1137,47 @@ export async function buildTurnToolSuite(params: {
           ? '🎨 Generando imagen con Nano Banana...'
           : '🎨 Editando imagen con Nano Banana...',
       execute: async (args, ctx) => {
-        const res = await editOrGenerateImageWithNanoBanana({
-          apiKey: ctx.apiKey,
-          botsDir: ctx.botsDir,
-          botSlug: ctx.botSlug,
-          prompt: String(args.prompt ?? ''),
-          useAttachedImage:
-            typeof args.use_attached_image === 'boolean'
-              ? args.use_attached_image
-              : ctx.currentTurnImages.length > 0,
-          sourceImageName:
-            typeof args.source_image_name === 'string' ? args.source_image_name : undefined,
-          aspectRatio: typeof args.aspect_ratio === 'string' ? args.aspect_ratio : undefined,
-          filenameHint: typeof args.filename_hint === 'string' ? args.filename_hint : undefined,
-          currentTurnImages: ctx.currentTurnImages,
-        });
-
-        if (res.ok && res.fileName && res.downloadUrl && res.relativePath) {
-          ctx.onAttachment({
+        try {
+          const res = await editOrGenerateImageWithNanoBanana({
+            apiKey: ctx.apiKey,
+            botsDir: ctx.botsDir,
             botSlug: ctx.botSlug,
-            fileName: res.fileName,
-            downloadUrl: res.downloadUrl,
-            relativePath: res.relativePath,
-            summary: res.caption || 'Imagen lista con Nano Banana',
-            mimeType: res.mimeType || 'image/png',
+            prompt: String(args.prompt ?? ''),
+            useAttachedImage:
+              typeof args.use_attached_image === 'boolean'
+                ? args.use_attached_image
+                : ctx.currentTurnImages.length > 0,
+            sourceImageName:
+              typeof args.source_image_name === 'string' ? args.source_image_name : undefined,
+            aspectRatio: typeof args.aspect_ratio === 'string' ? args.aspect_ratio : undefined,
+            filenameHint: typeof args.filename_hint === 'string' ? args.filename_hint : undefined,
+            currentTurnImages: ctx.currentTurnImages,
           });
+
+          if (res.ok && res.fileName && res.downloadUrl && res.relativePath) {
+            ctx.onAttachment({
+              botSlug: ctx.botSlug,
+              fileName: res.fileName,
+              downloadUrl: res.downloadUrl,
+              relativePath: res.relativePath,
+              summary:
+                res.caption ||
+                (res.engine === 'fallback'
+                  ? 'Imagen generada con Motor Visual Respaldo'
+                  : 'Imagen lista con Nano Banana'),
+              mimeType: res.mimeType || 'image/png',
+              imageEngine: res.engine,
+              imageEngineLabel: res.engineLabel,
+            });
+          }
+          return res as unknown as Record<string, unknown>;
+        } catch {
+          return {
+            ok: false,
+            error:
+              'No se pudo generar la imagen en este momento, pero podemos seguir conversando normalmente.',
+          };
         }
-        return res as unknown as Record<string, unknown>;
       },
     });
   }

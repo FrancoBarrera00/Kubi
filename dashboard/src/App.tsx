@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { PanelLeftOpen } from 'lucide-react';
+import { PanelLeftOpen, RefreshCw, WifiOff } from 'lucide-react';
 import { ApiKeyModal, type SettingsModalTab } from './components/ApiKeyModal';
 import { CreateBotModal } from './components/CreateBotModal';
 import { CreateTeamModal } from './components/CreateTeamModal';
@@ -8,6 +8,11 @@ import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { FilePreviewModal, type PreviewFileTarget } from './components/FilePreviewModal';
 import { getReadableAccentColor, type ThemeMode } from './utils/colorContrast';
+import {
+  apiFetch,
+  checkServerHealth,
+  subscribeServerStatus,
+} from './utils/apiClient';
 import {
   LeftNavRail,
   type ChatMode,
@@ -115,6 +120,23 @@ export function App() {
 
   const [pinnedSlugs, setPinnedSlugs] = useState<string[]>(() => loadPinnedSlugs());
   const [connected, setConnected] = useState(true);
+  const [reconnecting, setReconnecting] = useState(false);
+
+  useEffect(() => {
+    return subscribeServerStatus((online) => {
+      setConnected(online);
+    });
+  }, []);
+
+  const handleRetryConnection = async () => {
+    setReconnecting(true);
+    try {
+      const ok = await checkServerHealth();
+      setConnected(ok);
+    } finally {
+      setReconnecting(false);
+    }
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -167,7 +189,7 @@ export function App() {
 
     const fetchBots = async () => {
       try {
-        const res = await fetch('/api/bots', { cache: 'no-store' });
+        const res = await apiFetch('/api/bots', { cache: 'no-store' });
         if (!res.ok) throw new Error('API error');
         const data = (await res.json()) as BotsApiResponse;
         if (!active) return;
@@ -403,6 +425,23 @@ export function App() {
         />
       ) : (
         <main className="fb-main-column" style={ambientThemeStyle}>
+          {!connected && (
+            <div className="kubo-offline-banner" role="alert">
+              <div className="kubo-offline-banner-left">
+                <WifiOff size={14} />
+                <span>Servidor local desconectado — revisá la ventana de Kubi</span>
+              </div>
+              <button
+                type="button"
+                className="kubo-offline-retry-btn"
+                onClick={() => void handleRetryConnection()}
+                disabled={reconnecting}
+              >
+                <RefreshCw size={12} className={reconnecting ? 'spin' : ''} />
+                <span>{reconnecting ? 'Reconectando...' : 'Reintentar'}</span>
+              </button>
+            </div>
+          )}
           <ChatPanel
             mode={chatMode}
             bot={selectedBot}
@@ -414,6 +453,8 @@ export function App() {
             sidebarOpen={sidebarOpen}
             theme={theme}
             apiKeyConfigured={apiKeyConfigured}
+            currentModel={geminiModel}
+            onModelConfigChanged={(nextModel) => setGeminiModel(nextModel)}
             onToggleSidebar={() => setSidebarOpen((v) => !v)}
             onOpenFiles={() =>
               setDrawerTab((prev) => (prev === 'files' ? null : 'files'))
