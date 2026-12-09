@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ClipboardEvent,
+} from 'react';
 import {
   ArrowUp,
   Trash2,
@@ -137,16 +145,65 @@ export { hexToRgb, contrastTextForHex };
 
 const MAX_UPLOADS = 3;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-const ALLOWED_UPLOAD_EXTS = ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'csv', 'txt', 'md', 'json'];
-const UPLOAD_ACCEPT = ALLOWED_UPLOAD_EXTS.map((e) => `.${e}`).join(',');
+const ALLOWED_UPLOAD_EXTS = [
+  'pdf',
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'xlsx',
+  'xls',
+  'csv',
+  'txt',
+  'md',
+  'json',
+];
+const EXCEL_UPLOAD_MIMES = new Set([
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+]);
+const UPLOAD_ACCEPT = [
+  ...ALLOWED_UPLOAD_EXTS.map((e) => `.${e}`),
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+].join(',');
 
 interface PendingUpload {
   id: string;
   file: File;
+  previewUrl?: string;
 }
 
 function fileExt(name: string): string {
   return name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
+}
+
+function isAllowedUploadFile(file: File): boolean {
+  const ext = fileExt(file.name);
+  if (ALLOWED_UPLOAD_EXTS.includes(ext)) return true;
+  const mime = (file.type || '').toLowerCase().trim();
+  return EXCEL_UPLOAD_MIMES.has(mime);
+}
+
+function buildPastedImageFile(blob: File, index: number): File {
+  const rawType = (blob.type || 'image/png').toLowerCase();
+  let ext = 'png';
+  let mime = 'image/png';
+  if (rawType.includes('jpeg') || rawType.includes('jpg')) {
+    ext = 'jpg';
+    mime = 'image/jpeg';
+  } else if (rawType.includes('webp')) {
+    ext = 'webp';
+    mime = 'image/webp';
+  }
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(
+    now.getHours()
+  )}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const suffix = index > 0 ? `-${index + 1}` : '';
+  const cleanName = `captura-${stamp}${suffix}.${ext}`;
+  return new File([blob], cleanName, { type: mime, lastModified: Date.now() });
 }
 
 function formatBytes(bytes: number): string {
@@ -175,19 +232,33 @@ function readFileAsBase64(file: File): Promise<string> {
 
 function UploadChip({
   meta,
+  previewUrl,
   onRemove,
 }: {
   meta: UserUploadMeta;
+  previewUrl?: string;
   onRemove?: () => void;
 }) {
   const ext = fileExt(meta.fileName);
   const isImage = ['png', 'jpg', 'jpeg', 'webp'].includes(ext);
-  const isSheet = ext === 'csv';
+  const isExcel =
+    ext === 'xlsx' ||
+    ext === 'xls' ||
+    EXCEL_UPLOAD_MIMES.has((meta.mimeType || '').toLowerCase().trim());
+  const isSheet = ext === 'csv' || isExcel;
   return (
-    <span className="fb-upload-chip" title={meta.fileName}>
-      {isImage ? <ImageIcon size={12} /> : isSheet ? <FileSpreadsheet size={12} /> : <FileText size={12} />}
+    <span className={`fb-upload-chip ${isExcel ? 'is-excel' : ''}`} title={meta.fileName}>
+      {isImage && previewUrl ? (
+        <img src={previewUrl} alt="" className="fb-upload-chip-thumb" />
+      ) : isImage ? (
+        <ImageIcon size={12} />
+      ) : isSheet ? (
+        <FileSpreadsheet size={12} className={isExcel ? 'fb-upload-chip-excel-icon' : undefined} />
+      ) : (
+        <FileText size={12} />
+      )}
       <span className="fb-upload-chip-name">{meta.fileName}</span>
-      <span className="fb-upload-chip-ext">{ext.toUpperCase() || 'FILE'}</span>
+      <span className="fb-upload-chip-ext">{ext.toUpperCase() || (isExcel ? 'XLSX' : 'FILE')}</span>
       <span className="fb-upload-chip-size">{formatBytes(meta.size)}</span>
       {onRemove && (
         <button
@@ -726,6 +797,31 @@ export function ChatPanel({
   } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
 
+  const revokeUploadPreview = (item?: PendingUpload) => {
+    if (item?.previewUrl) {
+      URL.revokeObjectURL(item.previewUrl);
+    }
+  };
+
+  const clearPendingUploads = useCallback(() => {
+    setPendingUploads((prev) => {
+      prev.forEach((item) => {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      });
+      return [];
+    });
+  }, []);
+
+  const pendingUploadsRef = useRef<PendingUpload[]>([]);
+  pendingUploadsRef.current = pendingUploads;
+  useEffect(() => {
+    return () => {
+      pendingUploadsRef.current.forEach((item) => {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      });
+    };
+  }, []);
+
   const addFiles = (incoming: FileList | File[]) => {
     const list = Array.from(incoming);
     if (list.length === 0) return;
@@ -734,8 +830,7 @@ export function ChatPanel({
     setPendingUploads((prev) => {
       const next = [...prev];
       for (const file of list) {
-        const ext = fileExt(file.name);
-        if (!ALLOWED_UPLOAD_EXTS.includes(ext)) {
+        if (!isAllowedUploadFile(file)) {
           errors.push(`${file.name}: formato no permitido`);
           continue;
         }
@@ -748,7 +843,14 @@ export function ChatPanel({
           break;
         }
         if (next.some((p) => p.file.name === file.name && p.file.size === file.size)) continue;
-        next.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, file });
+        const ext = fileExt(file.name);
+        const isImg = ['png', 'jpg', 'jpeg', 'webp'].includes(ext) || file.type.startsWith('image/');
+        const previewUrl = isImg ? URL.createObjectURL(file) : undefined;
+        next.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          file,
+          previewUrl,
+        });
         addedCount += 1;
       }
       return next;
@@ -759,6 +861,26 @@ export function ChatPanel({
       setReactionSignal({ kind: 'surprise', nonce: Date.now() });
     }
     setUploadError(errors.length > 0 ? Array.from(new Set(errors)).join(' · ') : null);
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items || items.length === 0) return;
+    const imageFiles: File[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const blob = item.getAsFile();
+        if (blob) {
+          imageFiles.push(buildPastedImageFile(blob, imageFiles.length));
+        }
+      }
+    }
+    if (imageFiles.length === 0) return;
+    e.preventDefault();
+    if (!sending) {
+      addFiles(imageFiles);
+    }
   };
 
   const teamMembers = useMemo<BotInfo[]>(() => {
@@ -1319,11 +1441,11 @@ export function ChatPanel({
   }, [readableAccent]);
 
   useEffect(() => {
-    setPendingUploads([]);
+    clearPendingUploads();
     setUploadError(null);
     setMentionState(null);
     setMentionIndex(0);
-  }, [historyQuery, mode]);
+  }, [historyQuery, mode, clearPendingUploads]);
 
   const filteredMentionMembers = useMemo(() => {
     if (mode !== 'team' || !mentionState) return [];
@@ -1702,7 +1824,7 @@ export function ChatPanel({
     setReactionSignal({ kind: 'nod', nonce: Date.now() });
     if (!overrideText) {
       setInput('');
-      setPendingUploads([]);
+      clearPendingUploads();
     }
 
     const uploadMeta: UserUploadMeta[] = filesToSend.map((p) => ({
@@ -2168,7 +2290,7 @@ export function ChatPanel({
         <div className="fb-drop-overlay">
           <UploadCloud size={28} />
           <span>Soltá para adjuntar</span>
-          <small>PDF, imágenes, CSV, TXT, MD o JSON · hasta 3 archivos de 10 MB</small>
+          <small>PDF, imágenes, Excel (.xlsx/.xls), CSV, TXT, MD o JSON · hasta 3 archivos de 10 MB</small>
         </div>
       )}
       {/* Resplandor ambiental sutil teñido con el color del Kubo activo */}
@@ -2482,7 +2604,7 @@ export function ChatPanel({
               title="Archiva la charla actual en el historial y abre un hilo nuevo"
               aria-label="Nueva charla"
             >
-              <MessageSquarePlus size={12} />
+              <MessageSquarePlus size={13} />
               <span>Nueva charla</span>
             </button>
 
@@ -2500,7 +2622,7 @@ export function ChatPanel({
                 aria-label="Historial de charlas"
                 aria-expanded={historyOpen}
               >
-                <History size={12} />
+                <History size={13} />
                 <span>Historial</span>
                 {savedThreads.length > 0 && (
                   <span className="kubo-history-count">{savedThreads.length}</span>
@@ -3133,9 +3255,11 @@ export function ChatPanel({
                 <UploadChip
                   key={p.id}
                   meta={{ fileName: p.file.name, mimeType: p.file.type, size: p.file.size }}
-                  onRemove={() =>
-                    setPendingUploads((prev) => prev.filter((x) => x.id !== p.id))
-                  }
+                  previewUrl={p.previewUrl}
+                  onRemove={() => {
+                    revokeUploadPreview(p);
+                    setPendingUploads((prev) => prev.filter((x) => x.id !== p.id));
+                  }}
                 />
               ))}
             </div>
@@ -3261,7 +3385,7 @@ export function ChatPanel({
                   onClick={() => fileInputRef.current?.click()}
                   disabled={sending || voice.isTranscribing || pendingUploads.length >= MAX_UPLOADS}
                   aria-label="Adjuntar archivos"
-                  title="Adjuntar archivos (PDF, imágenes, CSV, TXT, MD, JSON · máx. 3)"
+                  title="Adjuntar archivos (PDF, imágenes, Excel .xlsx/.xls, CSV, TXT, MD, JSON · máx. 3)"
                 >
                   <Paperclip size={16} />
                 </button>
@@ -3269,6 +3393,7 @@ export function ChatPanel({
                   ref={textareaRef}
                   rows={1}
                   value={input}
+                  onPaste={handlePaste}
                   onChange={(e) => {
                     const nextVal = e.target.value;
                     setInput(nextVal);

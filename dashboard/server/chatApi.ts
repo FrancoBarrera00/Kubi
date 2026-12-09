@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import ExcelJS from 'exceljs';
 import {
   GoogleGenAI,
   ThinkingLevel,
@@ -917,13 +918,106 @@ const UPLOAD_MIME_BY_EXT: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.xls': 'application/vnd.ms-excel',
   '.csv': 'text/csv',
   '.txt': 'text/plain',
   '.md': 'text/markdown',
   '.json': 'application/json',
 };
 const TEXT_UPLOAD_EXTS = new Set(['.csv', '.txt', '.md', '.json']);
+const EXCEL_UPLOAD_EXTS = new Set(['.xlsx', '.xls']);
 const IMAGE_UPLOAD_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+
+function formatExcelCellValue(val: ExcelJS.CellValue): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+    return String(val);
+  }
+  if (val instanceof Date) {
+    const iso = val.toISOString();
+    return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso;
+  }
+  if (typeof val === 'object') {
+    if ('result' in val && val.result !== undefined) {
+      return formatExcelCellValue(val.result as ExcelJS.CellValue);
+    }
+    if ('formula' in val && typeof val.formula === 'string') {
+      return `=${val.formula}`;
+    }
+    if ('richText' in val && Array.isArray(val.richText)) {
+      return val.richText.map((part) => part.text ?? '').join('');
+    }
+    if ('text' in val && typeof val.text === 'string') {
+      return val.text;
+    }
+    if ('hyperlink' in val && typeof val.hyperlink === 'string') {
+      return val.hyperlink;
+    }
+    if ('error' in val && typeof val.error === 'string') {
+      return val.error;
+    }
+  }
+  return String(val);
+}
+
+function escapeCsvCell(raw: string): string {
+  const normalized = raw.replace(/\r?\n/g, ' ').trim();
+  if (/[",]/.test(normalized)) {
+    return `"${normalized.replace(/"/g, '""')}"`;
+  }
+  return normalized;
+}
+
+async function extractExcelAsText(
+  bytes: Buffer,
+  fileName: string,
+  ext: string
+): Promise<string> {
+  const workbook = new ExcelJS.Workbook();
+  try {
+    await workbook.xlsx.load(bytes as unknown as Parameters<typeof workbook.xlsx.load>[0]);
+  } catch {
+    if (ext === '.xls') {
+      throw new HttpError(
+        400,
+        `El archivo "${fileName}" está en formato binario antiguo (.xls / Excel 97-2003). Guardalo como .xlsx o .csv para que el Kubi pueda leer todas sus hojas.`
+      );
+    }
+    throw new HttpError(
+      400,
+      `No se pudo leer el archivo Excel "${fileName}". Verificá que no esté dañado ni protegido con contraseña.`
+    );
+  }
+
+  if (workbook.worksheets.length === 0) {
+    return '(El libro Excel no contiene hojas.)';
+  }
+
+  const sections: string[] = [];
+  for (const sheet of workbook.worksheets) {
+    const rows: string[] = [];
+    const maxCols = Math.max(sheet.actualColumnCount, sheet.columnCount, 1);
+    sheet.eachRow({ includeEmpty: false }, (row) => {
+      const cells: string[] = [];
+      let lastNonEmpty = -1;
+      for (let col = 1; col <= maxCols; col += 1) {
+        const cell = row.getCell(col);
+        const text = formatExcelCellValue(cell.value);
+        if (text.trim() !== '') lastNonEmpty = col - 1;
+        cells.push(escapeCsvCell(text));
+      }
+      if (lastNonEmpty >= 0) {
+        rows.push(cells.slice(0, lastNonEmpty + 1).join(','));
+      }
+    });
+
+    const header = `### Hoja: ${sheet.name} (${rows.length} filas con datos)`;
+    sections.push(rows.length > 0 ? `${header}\n${rows.join('\n')}` : `${header}\n(Hoja vacía)`);
+  }
+
+  return sections.join('\n\n');
+}
 
 export class HttpError extends Error {
   status: number;
@@ -981,7 +1075,7 @@ async function prepareUploads(
   const imageInputs: InlineImageInput[] = [];
 
   const binaryTotal = decoded
-    .filter((d) => !TEXT_UPLOAD_EXTS.has(d.ext))
+    .filter((d) => !TEXT_UPLOAD_EXTS.has(d.ext) && !EXCEL_UPLOAD_EXTS.has(d.ext))
     .reduce((acc, d) => acc + d.bytes.length, 0);
   const useFilesApi = binaryTotal > INLINE_TOTAL_LIMIT;
   let aiForUpload: GoogleGenAI | null = null;
@@ -1000,6 +1094,19 @@ async function prepareUploads(
         mimeType: d.mimeType,
         base64Data: d.bytes.toString('base64'),
       });
+    }
+
+    if (EXCEL_UPLOAD_EXTS.has(d.ext)) {
+      let text = await extractExcelAsText(d.bytes, d.name, d.ext);
+      let truncatedNote = '';
+      if (text.length > MAX_TEXT_CHARS) {
+        text = text.slice(0, MAX_TEXT_CHARS);
+        truncatedNote = '\n[... contenido truncado por longitud ...]';
+      }
+      parts.push({
+        text: `<archivo_adjunto nombre="${d.name.replace(/"/g, '')}" tipo="${d.mimeType}" formato="excel_extraido">\n${text}${truncatedNote}\n</archivo_adjunto>`,
+      });
+      continue;
     }
 
     if (TEXT_UPLOAD_EXTS.has(d.ext)) {
